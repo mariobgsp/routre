@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/mariobgsp/routre/internal/cache"
-	"github.com/mariobgsp/routre/internal/proxy/dialect"
 	"github.com/mariobgsp/routre/internal/proxy/failures"
 	"github.com/mariobgsp/routre/internal/router"
 	"github.com/mariobgsp/routre/internal/tokenize"
@@ -89,33 +88,9 @@ func (p *Pipeline) Stream(ctx context.Context, req Request, w http.ResponseWrite
 	path := req.Path
 	client := req.Client
 	header := req.Header
-	api := apiFormat(dialect.DetectFormat(path, body))
+	api, env, requested, processed := p.prepare(body, path)
 	clientFmt := api
 	debugf("stream request %q client=%q api=%v", modelFromBody(body), client, api)
-	// Keep Responses payloads native here (muse-spark serves only
-	// /v1/responses); translation to chat.completions is per-candidate.
-	// Sanitize-then-key so replays share the safe-prefix cache key.
-	sanitizedBody := body
-	if clientFmt == fmtResponses {
-		sanitizedBody = sanitizeResponsesPayload(body)
-	}
-	env := newEnvelope(sanitizedBody)
-	requested := env.requested
-	env.applyRTK(p.rtk)
-	if cfg := p.cfg.Get(); cfg.Cache.PrefixOrder {
-		env.orderPrompt()
-	}
-	// finish may discard the RTK mutation (never-grow contract), so report the
-	// compression metrics only for the delta that actually shipped.
-	env.finish(p.cfg.Get().Cache.CanonicalKeys)
-	if env.rtkChanged {
-		p.metrics.RTKApplied()
-	}
-	p.metrics.RTKSaved(int64(env.rtkSaved))
-	if env.rtkPartial {
-		p.metrics.RTKPartial()
-	}
-	processed := env.body
 	// Streaming replay cache: byte-identical SSE captures stay
 	// self-consistent (tool ids, finish_reason, [DONE]) by construction.
 	if cacheableRequest(clientFmt, processed) {
