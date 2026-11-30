@@ -80,21 +80,20 @@ func (p *Pipeline) Process(ctx context.Context, req Request) (Response, error) {
 	return p.processInternal(ctx, req)
 }
 
-func (p *Pipeline) processInternal(ctx context.Context, req Request) (Response, error) {
-	body := req.Body
-	path := req.Path
-	client := req.Client
-	api := apiFormat(dialect.DetectFormat(path, body))
-	clientFmt := api
-	// ponytail: same as Stream — keep Responses native, translate per-candidate
-	streaming := dialect.IsStreaming(body)
+// prepare runs the request preamble Process and Stream shared line-for-line:
+// format detect, Responses sanitize, envelope, RTK, metrics. One copy so the
+// never-grow contract cannot drift between the two paths.
+func (p *Pipeline) prepare(body []byte, path string) (api apiFormat, env *envelope, requested string, processed []byte) {
+	api = apiFormat(dialect.DetectFormat(path, body))
+	// Keep Responses native here (muse-spark serves only /v1/responses);
+	// translation to chat.completions is per-candidate.
+	// Sanitize-then-key so replays share the safe-prefix cache key.
 	sanitizedBody := body
-	if clientFmt == fmtResponses {
+	if api == fmtResponses {
 		sanitizedBody = sanitizeResponsesPayload(body)
 	}
-	env := newEnvelope(sanitizedBody)
-	requested := env.requested
-	debugf("process request %q streaming=%v client=%q api=%v", requested, streaming, client, api)
+	env = newEnvelope(sanitizedBody)
+	requested = env.requested
 	env.applyRTK(p.rtk)
 	if cfg := p.cfg.Get(); cfg.Cache.PrefixOrder {
 		env.orderPrompt()
@@ -109,7 +108,17 @@ func (p *Pipeline) processInternal(ctx context.Context, req Request) (Response, 
 	if env.rtkPartial {
 		p.metrics.RTKPartial()
 	}
-	processed := env.body
+	return api, env, requested, env.body
+}
+
+func (p *Pipeline) processInternal(ctx context.Context, req Request) (Response, error) {
+	body := req.Body
+	path := req.Path
+	client := req.Client
+	api, env, requested, processed := p.prepare(body, path)
+	clientFmt := api
+	streaming := dialect.IsStreaming(body)
+	debugf("process request %q streaming=%v client=%q api=%v", requested, streaming, client, api)
 	if !streaming && cacheableRequest(clientFmt, processed) {
 		e, got, missReason := p.cache.GetWithReason(env.key)
 		if got && !e.SSE {
