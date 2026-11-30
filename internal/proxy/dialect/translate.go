@@ -7,23 +7,6 @@ import (
 	"strings"
 )
 
-// translateBody converts a request between the OpenAI and Anthropic dialects
-// for cross-kind provider routing. It is intentionally minimal and lossy:
-// full fidelity translation is out of scope for the first cut. Streaming
-// cross-kind translation is rejected upstream (501).
-func translateBody(from, to Format, body []byte) ([]byte, error) {
-	switch {
-	case from == FormatOpenAI && to == FormatAnthropic:
-		return openAItoAnthropic(body)
-	case from == FormatAnthropic && to == FormatOpenAI:
-		return anthropicToOpenAI(body)
-	case from == FormatOpenAI && to == FormatGemini:
-		return openAIToGemini(body)
-	default:
-		return nil, fmt.Errorf("unsupported translation %v -> %v", from, to)
-	}
-}
-
 // openAItoAnthropic maps an OpenAI chat request to Anthropic /v1/messages.
 // Known losses (documented in docs/HOW-IT-WORKS.md):
 //   - tools: not mapped (tool definitions are dropped);
