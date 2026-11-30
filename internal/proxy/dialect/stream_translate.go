@@ -441,7 +441,6 @@ type o2aState struct {
 	finishReason string
 	outputTokens int
 	done         bool
-	emittedStop  bool
 }
 
 func (s *o2aState) translate(evt sseEvent) (string, error) {

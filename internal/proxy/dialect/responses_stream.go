@@ -58,7 +58,6 @@ type r2oState struct {
 	started   bool
 	items     []*r2oItem
 	openText  bool // whether a message text item is the currently-open one
-	status    string
 	done      bool
 	// usage carried from the final chat chunk.
 	prompt, completion int64

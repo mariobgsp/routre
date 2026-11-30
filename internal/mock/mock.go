@@ -297,10 +297,6 @@ func (m *Server) handle(w http.ResponseWriter, r *http.Request) {
 	_ = write("data: [DONE]\n\n")
 }
 
-func contains(b []byte, s string) bool {
-	return bytes.Contains(b, []byte(s))
-}
-
 // geminiResponse writes a Gemini generateContent (non-streaming) or
 // streamGenerateContent (SSE) response, matching the shapes the proxy's
 // Gemini translator consumes.
