@@ -59,32 +59,25 @@ func (s *stub) called(key string) bool {
 	return false
 }
 func testLogger() *log.Logger { return log.New(io.Discard, "", 0) }
+func must(t *testing.T, err error) {
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 func plist(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	p := filepath.Join(home, "Library", "LaunchAgents", "dev.routercli.daemon.plist")
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte("{}"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.MkdirAll(filepath.Dir(p), 0o755))
+	must(t, os.WriteFile(p, []byte("{}"), 0o644))
 	return p
 }
 func TestManageArgv(t *testing.T) {
 	p := plist(t)
-	sysKnown := map[string]string{
-		"systemctl list-unit-files routre.service":        "",
-		"systemctl --user list-unit-files routre.service": "routre.service enabled",
-	}
-	sysStop := map[string]string{
-		"systemctl list-unit-files routre.service":        "routre.service enabled",
-		"systemctl --user list-unit-files routre.service": "",
-		"systemctl is-active routre.service":              "",
-		"systemctl --user is-active routre.service":       "active",
-		"systemctl --user is-active routre.socket":        "inactive",
-	}
+	sysKnown := map[string]string{"systemctl list-unit-files routre.service": "", "systemctl --user list-unit-files routre.service": "routre.service enabled"}
+	sysStop := map[string]string{"systemctl list-unit-files routre.service": "routre.service enabled", "systemctl --user list-unit-files routre.service": "",
+		"systemctl is-active routre.service": "", "systemctl --user is-active routre.service": "active", "systemctl --user is-active routre.socket": "inactive"}
 	cases := []struct {
 		name, goos, action string
 		auto               bool
@@ -125,44 +118,25 @@ func TestManageArgv(t *testing.T) {
 	}
 }
 func TestFallbackSpawnStopRestart(t *testing.T) {
-	t.Run("start", func(t *testing.T) {
-		s := newStub(t)
-		pidSeq(s, "", "9999")
-		var spawned string
-		spawnDaemon = func(cfg string, _ *log.Logger) error { spawned = cfg; return nil }
-		if err := startBySpawn("linux", "cfg.json", testLogger()); err != nil {
-			t.Fatal(err)
-		}
-		if spawned != "cfg.json" || !s.called("lsof -ti tcp:20128") {
-			t.Fatalf("spawned=%q calls=%v", spawned, s.calls)
-		}
-	})
-	t.Run("stop", func(t *testing.T) {
-		s := newStub(t)
-		pidSeq(s, "4242", "")
-		var killed int
-		killProcess = func(pid int) error { killed = pid; return nil }
-		if err := stopByPort("linux", "cfg.json", testLogger()); err != nil {
-			t.Fatal(err)
-		}
-		if killed != 4242 {
-			t.Fatalf("killed = %d", killed)
-		}
-	})
-	t.Run("restart", func(t *testing.T) {
-		s := newStub(t)
-		pidSeq(s, "4242", "", "7777")
-		var killed int
-		killProcess = func(pid int) error { killed = pid; return nil }
-		var spawned string
-		spawnDaemon = func(cfg string, _ *log.Logger) error { spawned = cfg; return nil }
-		if err := restartBySpawn("linux", "cfg.json", testLogger()); err != nil {
-			t.Fatal(err)
-		}
-		if killed != 4242 || spawned != "cfg.json" {
-			t.Fatalf("killed=%d spawned=%q", killed, spawned)
-		}
-	})
+	s := newStub(t)
+	pidSeq(s, "", "9999", "4242", "", "4242", "", "7777")
+	var spawned string
+	var killed int
+	spawnDaemon = func(cfg string, _ *log.Logger) error { spawned = cfg; return nil }
+	killProcess = func(pid int) error { killed = pid; return nil }
+	must(t, startBySpawn("linux", "cfg.json", testLogger()))
+	if spawned != "cfg.json" || !s.called("lsof -ti tcp:20128") {
+		t.Fatalf("start: spawned=%q calls=%v", spawned, s.calls)
+	}
+	must(t, stopByPort("linux", "cfg.json", testLogger()))
+	if killed != 4242 {
+		t.Fatalf("stop killed = %d", killed)
+	}
+	killed, spawned = 0, ""
+	must(t, restartBySpawn("linux", "cfg.json", testLogger()))
+	if killed != 4242 || spawned != "cfg.json" {
+		t.Fatalf("restart killed=%d spawned=%q", killed, spawned)
+	}
 }
 func pidSeq(s *stub, pids ...string) {
 	runCommand = func(cmd *exec.Cmd) (string, error) {
@@ -180,31 +154,21 @@ func pidSeq(s *stub, pids ...string) {
 	}
 }
 func TestListJSONAndUsage(t *testing.T) {
-	row := parseRow(map[string]any{
-		"provider": "p", "model": "m", "prompt_tokens": float64(10), "completion_tokens": float64(5),
-		"rtk_saved_tokens": float64(2), "cache_saved_tokens": float64(1), "requests": float64(3), "cost_usd": 0.001,
-	})
+	row := parseRow(map[string]any{"provider": "p", "model": "m", "prompt_tokens": float64(10), "completion_tokens": float64(5), "rtk_saved_tokens": float64(2), "cache_saved_tokens": float64(1), "requests": float64(3), "cost_usd": 0.001})
 	if row.Provider != "p" || row.PromptTokens != 10 || row.CompletionTokens != 5 || row.Requests != 3 || row.CostUSD != 0.001 {
 		t.Fatalf("parseRow = %+v", row)
 	}
 	doc, err := buildListJSON([]usage.Row{row}, []map[string]any{{"name": "openrouter", "key_set": true}}, true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	var parsed map[string]any
-	if err := json.Unmarshal(doc, &parsed); err != nil {
-		t.Fatalf("invalid JSON: %v", err)
-	}
+	must(t, json.Unmarshal(doc, &parsed))
 	for _, k := range []string{"providers", "ledger", "totals", "source"} {
 		if _, ok := parsed[k]; !ok {
 			t.Fatalf("missing %q: %s", k, doc)
 		}
 	}
 	var buf bytes.Buffer
-	printUsageTo(&buf, []usage.Row{{
-		Provider: "codex", Model: "m", PromptTokens: 10, CompletionTokens: 5,
-		RTKSavedTokens: 3, CacheSavedTokens: 1, CostUSD: 0.0001, Requests: 2,
-	}}, true)
+	printUsageTo(&buf, []usage.Row{{Provider: "codex", Model: "m", PromptTokens: 10, CompletionTokens: 5, RTKSavedTokens: 3, CacheSavedTokens: 1, CostUSD: 0.0001, Requests: 2}}, true)
 	out := buf.String()
 	for _, want := range []string{"source: live", "codex", "requests: 2", "consumed: 15 tokens (10 in + 5 out)", "TOTAL"} {
 		if !strings.Contains(out, want) {
@@ -221,25 +185,17 @@ func TestPersistDiscoveredModels(t *testing.T) {
 		}
 		raw, _ := json.Marshal(map[string]any{"listen": "127.0.0.1:1", "tiers": []any{map[string]any{"name": "t1", "providers": providers}}})
 		path := filepath.Join(t.TempDir(), "config.json")
-		if err := os.WriteFile(path, raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		must(t, os.WriteFile(path, raw, 0o600))
 		st := config.NewStore(path)
-		if err := st.Load(); err != nil {
-			t.Fatal(err)
-		}
+		must(t, st.Load())
 		return st, path
 	}
 	read := func(t *testing.T, path string) map[string][]string {
 		t.Helper()
 		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		var cfg config.Config
-		if err := json.Unmarshal(raw, &cfg); err != nil {
-			t.Fatal(err)
-		}
+		must(t, json.Unmarshal(raw, &cfg))
 		out := map[string][]string{}
 		for _, tier := range cfg.Tiers {
 			for _, p := range tier.Providers {
@@ -280,46 +236,34 @@ func TestPersistDiscoveredModels(t *testing.T) {
 }
 func TestSetupConfigAndEnv(t *testing.T) {
 	cfg := config.Default()
-	cfg.Tiers = []config.Tier{{
-		Name: "subscription",
-		Providers: []config.Provider{{
-			Name: "openrouter", Kind: config.KindOpenAI, BaseURL: "https://openrouter.ai/api/v1",
-			APIKeyEnv: "OPENROUTER_API_KEY", Models: []string{"tencent/hy3"},
-		}},
-	}}
+	cfg.Tiers = []config.Tier{{Name: "subscription", Providers: []config.Provider{{
+		Name: "openrouter", Kind: config.KindOpenAI, BaseURL: "https://openrouter.ai/api/v1",
+		APIKeyEnv: "OPENROUTER_API_KEY", Models: []string{"tencent/hy3"},
+	}}}}
 	data, err := marshalConfig(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	var got config.Config
-	if err := json.Unmarshal(data, &got); err != nil {
-		t.Fatal(err)
-	}
+	must(t, json.Unmarshal(data, &got))
 	if err := got.Validate(); err != nil {
 		t.Fatalf("config does not validate: %v", err)
 	}
 	path := filepath.Join(t.TempDir(), "routre.env")
 	envLines = nil
 	appendEnvLine("A_KEY", "secret")
-	if err := flushEnvFile(path); err != nil {
-		t.Fatal(err)
-	}
+	must(t, flushEnvFile(path))
 	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	fi, err := os.Stat(path)
-	if err != nil || fi.Mode().Perm() != 0o600 || !strings.Contains(string(raw), "A_KEY=secret") {
-		t.Fatalf("env = %q mode=%v err=%v", raw, fi.Mode().Perm(), err)
+	must(t, err)
+	if fi.Mode().Perm() != 0o600 || !strings.Contains(string(raw), "A_KEY=secret") {
+		t.Fatalf("env = %q mode=%v", raw, fi.Mode().Perm())
 	}
 	envLines = nil
 }
 func TestListenPort(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(cfg, []byte(`{"listen":"127.0.0.1:20333"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(cfg, []byte(`{"listen":"127.0.0.1:20333"}`), 0o644))
 	if got := listenPort(cfg); got != 20333 {
 		t.Fatalf("listenPort = %d", got)
 	}

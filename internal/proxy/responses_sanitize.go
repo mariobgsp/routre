@@ -68,10 +68,7 @@ func responsesCacheable(body []byte) bool {
 	}
 	for _, it := range items {
 		var typ string
-		if json.Unmarshal(it["type"], &typ) == nil && typ == "reasoning" {
-			return false
-		}
-		if _, has := it["encrypted_content"]; has {
+		if _, has := it["encrypted_content"]; has || json.Unmarshal(it["type"], &typ) == nil && typ == "reasoning" {
 			return false
 		}
 	}

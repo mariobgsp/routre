@@ -24,6 +24,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptrace"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,11 +47,7 @@ type Pipeline struct {
 }
 
 func NewPipeline(h *Handlers) *Pipeline {
-	return &Pipeline{
-		handlers: h, cfg: h.Cfg, router: h.Router, cache: h.Cache, rtk: h.RTK,
-		d: dialect.New(), httpClient: h.HTTPClient, usage: h.Usage, metrics: h.Metrics,
-		keys: h.Keys, logger: h.Logger,
-	}
+	return &Pipeline{handlers: h, cfg: h.Cfg, router: h.Router, cache: h.Cache, rtk: h.RTK, d: dialect.New(), httpClient: h.HTTPClient, usage: h.Usage, metrics: h.Metrics, keys: h.Keys, logger: h.Logger}
 }
 
 type Request struct {
@@ -67,27 +64,6 @@ type Response struct {
 	Phases                *Phases
 }
 
-func (p *Pipeline) prepare(body []byte, path string) (api apiFormat, env *envelope, requested string, processed []byte) {
-	api = apiFormat(dialect.DetectFormat(path, body))
-	sanitized := body
-	if api == fmtResponses {
-		sanitized = sanitizeResponsesPayload(body)
-	}
-	env = newEnvelope(sanitized)
-	requested = env.requested
-	env.applyRTK(p.rtk)
-	if p.cfg.Get().Cache.Enabled {
-		env.finish(false)
-	}
-	if env.rtkChanged {
-		p.metrics.RTKApplied()
-	}
-	p.metrics.RTKSaved(int64(env.rtkSaved))
-	if env.rtkPartial {
-		p.metrics.RTKPartial()
-	}
-	return api, env, requested, env.body
-}
 func (p *Pipeline) candidates(requested string) []router.Candidate {
 	return p.router.CandidatesWithFallbacks(requested, p.cfg.Get().Fallbacks)
 }
@@ -107,81 +83,146 @@ func (p *Pipeline) cacheLookup(env *envelope, client, requested string, clientFm
 		p.metrics.CacheHit()
 		return &e, true
 	}
+	reason := string(missReason)
 	if got {
-		p.metrics.CacheMissReason("shape_mismatch")
-	} else {
-		p.metrics.CacheMissReason(string(missReason))
+		reason = "shape_mismatch"
 	}
+	p.metrics.CacheMissReason(reason)
 	p.metrics.CacheMiss()
 	return nil, false
 }
 func (p *Pipeline) Process(ctx context.Context, req Request) (Response, error) {
-	api, env, requested, processed := p.prepare(req.Body, req.Path)
-	clientFmt := api
-	streaming := dialect.IsStreaming(req.Body)
-	debugf("process request %q streaming=%v client=%q api=%v", requested, streaming, req.Client, api)
-	if !streaming {
-		if e, ok := p.cacheLookup(env, req.Client, requested, clientFmt, processed, false); ok {
+	resp, _, err := p.serve(ctx, req, nil, false)
+	return resp, err
+}
+func (p *Pipeline) Stream(ctx context.Context, req Request, w http.ResponseWriter) (*Phases, error) {
+	_, phases, err := p.serve(ctx, req, w, true)
+	return phases, err
+}
+func (p *Pipeline) serve(ctx context.Context, req Request, w http.ResponseWriter, stream bool) (Response, *Phases, error) {
+	api := apiFormat(dialect.DetectFormat(req.Path, req.Body))
+	sanitized := req.Body
+	if api == fmtResponses {
+		sanitized = sanitizeResponsesPayload(req.Body)
+	}
+	env := newEnvelope(sanitized)
+	env.applyRTK(p.rtk)
+	if p.cfg.Get().Cache.Enabled {
+		env.finish(false)
+	}
+	if env.rtkChanged {
+		p.metrics.RTKApplied()
+	}
+	p.metrics.RTKSaved(int64(env.rtkSaved))
+	if env.rtkPartial {
+		p.metrics.RTKPartial()
+	}
+	requested, processed := env.requested, env.body
+	streaming := !stream && dialect.IsStreaming(req.Body)
+	if stream {
+		debugf("stream request %q client=%q api=%v", requested, req.Client, api)
+	} else {
+		debugf("process request %q streaming=%v client=%q api=%v", requested, streaming, req.Client, api)
+	}
+	if stream {
+		if e, ok := p.cacheLookup(env, req.Client, requested, api, processed, true); ok {
+			w.Header().Set("Content-Type", e.ContentType)
+			w.Header().Set("X-Llrouter-Cache", "hit")
+			w.Header().Set("X-Llrouter-Streaming", "true")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(e.Body)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			return Response{}, nil, nil
+		}
+	} else if !streaming {
+		if e, ok := p.cacheLookup(env, req.Client, requested, api, processed, false); ok {
 			body, ct := e.Body, e.ContentType
-			if clientFmt == fmtResponses && !bytes.Contains(body, []byte(`"object":"response"`)) {
+			if api == fmtResponses && !bytes.Contains(body, []byte(`"object":"response"`)) {
 				if wrapped, werr := dialect.OpenAIToResponses(body, requested); werr == nil {
 					body, ct = wrapped, "application/json"
 				}
 			}
-			return Response{StatusCode: 200, Body: body, ContentType: ct, Header: http.Header{"X-Llrouter-Cache": []string{"hit"}}, FromCache: true}, nil
+			return Response{StatusCode: 200, Body: body, ContentType: ct, Header: http.Header{"X-Llrouter-Cache": []string{"hit"}}, FromCache: true}, nil, nil
 		}
 	}
 	cands := p.candidates(requested)
 	if len(cands) == 0 {
 		body, hdr := p.noCandidatesBody(requested)
-		return Response{StatusCode: http.StatusServiceUnavailable, Body: body, Header: hdr}, nil
+		if stream {
+			if hdr == nil {
+				hdr = http.Header{"Content-Type": []string{"application/json"}}
+			}
+			copyHeader(w.Header(), hdr)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write(body)
+			return Response{}, nil, &streamWritten{Status: http.StatusServiceUnavailable}
+		}
+		return Response{StatusCode: http.StatusServiceUnavailable, Body: body, Header: hdr}, nil, nil
 	}
-	if !streaming {
-		runner := newRunner(p.router, p.handlers.refreshCredentials)
-		runner.SetTimeouts(p.cfg.Get().Timeouts)
-		result := runner.Run(ctx, cands, func(ctx context.Context, cand router.Candidate, attempt int, budget time.Duration) evalResult {
-			return p.evalAttempt(ctx, cand, nil, req.Header, api, requested, req.Body, env, req.Client, clientFmt, budget, false)
-		})
+	if !stream && streaming {
+		return Response{}, nil, fmt.Errorf("streaming request: use Stream")
+	}
+	t := p.cfg.Get().Timeouts
+	runner := &candidateRunner{router: p.router, maxAttempt: 1 + retryTransientAttempts, refresh: p.handlers.refreshCredentials, candidateBudget: candidateFailoverBudget, requestBudget: requestFailoverBudget}
+	if d := t.Candidate(); d > 0 && candidateFailoverBudget == DefaultCandidateFailoverBudget {
+		runner.candidateBudget = d
+	}
+	if d := t.Request(); d > 0 && requestFailoverBudget == DefaultRequestFailoverBudget {
+		runner.requestBudget = d
+	}
+	result := runner.Run(ctx, cands, func(ctx context.Context, cand router.Candidate, attempt int, budget time.Duration) evalResult {
+		return p.evalAttempt(ctx, cand, w, req.Header, api, requested, req.Body, env, req.Client, api, budget, stream)
+	})
+	if !stream {
 		if result.OK && result.Response != nil {
 			r := *result.Response
 			r.Phases = result.Phases
-			return r, nil
+			return r, nil, nil
 		}
-		return p.processFailure(req.Client, requested, result), nil
+		return p.processFailure(req.Client, requested, result), nil, nil
 	}
-	return Response{}, fmt.Errorf("streaming request: use Stream")
+	if result.OK {
+		return Response{}, result.Phases, nil
+	}
+	if result.Emitted {
+		if result.Written != nil {
+			return Response{}, result.Phases, result.Written
+		}
+		return Response{}, result.Phases, nil
+	}
+	allOverloaded := allClass(result.TryLog, router.ErrOverloaded)
+	result.TryLog = appendBudgetOutcome(result.TryLog, result)
+	if len(result.TryLog) == 0 {
+		debugf("all-failed with empty tryLog for %q — no upstream attempt recorded", requested)
+		writeStatus(w, http.StatusBadGateway, emptyAttemptsBody(requested), "application/json")
+		return Response{}, result.Phases, &streamWritten{Status: http.StatusBadGateway}
+	}
+	retryAfter := 5 * time.Second
+	if allOverloaded {
+		retryAfter = time.Second
+	}
+	failures.Render(w, failures.KindAllFailed, requested, result.TryLog, retryAfter)
+	return Response{}, result.Phases, &streamWritten{Status: http.StatusServiceUnavailable}
 }
 func (p *Pipeline) noCandidatesBody(requested string) ([]byte, http.Header) {
-	if retryAfter, served := p.router.MinCooldownForModel(requested, p.cfg.Get().ForwardUnknown); served {
-		if retryAfter < time.Second {
-			retryAfter = time.Second
-		}
-		return failures.RenderBody(failures.KindProvidersUnavailable, requested,
-			[]failures.Outcome{{Provider: "*", Cooldown: retryAfter}}, retryAfter)
+	retryAfter, served := p.router.MinCooldownForModel(requested, p.cfg.Get().ForwardUnknown)
+	if !served {
+		body, _ := failures.RenderBody(failures.KindModelNotFound, requested, nil, 0)
+		return body, nil
 	}
-	body, _ := failures.RenderBody(failures.KindModelNotFound, requested, nil, 0)
-	return body, nil
+	retryAfter = max(retryAfter, time.Second)
+	return failures.RenderBody(failures.KindProvidersUnavailable, requested, []failures.Outcome{{Provider: "*", Cooldown: retryAfter}}, retryAfter)
 }
 func appendBudgetOutcome(tryLog []failures.Outcome, result runnerResult) []failures.Outcome {
 	if !result.BudgetExhausted {
 		return tryLog
 	}
-	return append(tryLog, failures.Outcome{
-		Provider: "*",
-		Class:    "failover_budget",
-		Err:      fmt.Sprintf("failover budget %s exhausted before trying %d candidate(s)", result.Budget, result.Untried),
-	})
+	return append(tryLog, failures.Outcome{Provider: "*", Class: "failover_budget", Err: fmt.Sprintf("failover budget %s exhausted before trying %d candidate(s)", result.Budget, result.Untried)})
 }
 func allClass(tryLog []failures.Outcome, class router.ErrClass) bool {
-	if len(tryLog) == 0 {
-		return false
-	}
-	for _, e := range tryLog {
-		if e.Class != class.String() {
-			return false
-		}
-	}
-	return true
+	return len(tryLog) > 0 && !slices.ContainsFunc(tryLog, func(e failures.Outcome) bool { return e.Class != class.String() })
 }
 func (p *Pipeline) processFailure(client, requested string, result runnerResult) Response {
 	tryLog := appendBudgetOutcome(result.TryLog, result)
@@ -193,27 +234,23 @@ func (p *Pipeline) processFailure(client, requested string, result runnerResult)
 		body, hdr := failures.RenderBody(failures.KindModelNotFound, requested, tryLog, 0)
 		return Response{StatusCode: http.StatusNotFound, Body: body, Header: hdr, Provider: tryLog[0].Provider}
 	case allAuth || allCredits:
-		class, typ, msg := "auth", "all_providers_unauthorized", "all configured providers rejected the request (auth). check API keys and model access."
-		status := http.StatusBadGateway
+		class, typ, msg, status := "auth", "all_providers_unauthorized", "all configured providers rejected the request (auth). check API keys and model access.", http.StatusBadGateway
 		if allCredits {
-			class, typ, status = "credits", "all_providers_insufficient_credits", http.StatusPaymentRequired
-			msg = "all configured providers rejected the request (insufficient credits). top up the account or use a model the provider serves for free."
+			class, typ, msg = "credits", "all_providers_insufficient_credits", "all configured providers rejected the request (insufficient credits). top up the account or use a model the provider serves for free."
+			status = http.StatusPaymentRequired
 		}
 		p.metrics.Request(client, "*", requested, class)
-		body := []byte(fmt.Sprintf(`{"error":{"message":%q,"type":%q,"model":%q,"attempts":%s}}`, msg, typ, requested, mustJSON(tryLog)))
+		attempts, _ := json.Marshal(tryLog)
+		body := []byte(fmt.Sprintf(`{"error":{"message":%q,"type":%q,"model":%q,"attempts":%s}}`, msg, typ, requested, attempts))
 		return Response{StatusCode: status, Body: body, Header: jsonHdr, Provider: tryLog[0].Provider}
 	}
 	if len(tryLog) == 0 {
 		debugf("all-failed with empty tryLog for %q — no upstream attempt recorded", requested)
 		return Response{StatusCode: http.StatusBadGateway, Body: emptyAttemptsBody(requested), ContentType: "application/json"}
 	}
-	overloaded := true
-	for _, e := range tryLog {
-		if e.Class != router.ErrOverloaded.String() && e.Class != router.ErrTimeout.String() {
-			overloaded = false
-			break
-		}
-	}
+	overloaded := !slices.ContainsFunc(tryLog, func(e failures.Outcome) bool {
+		return e.Class != router.ErrOverloaded.String() && e.Class != router.ErrTimeout.String()
+	})
 	retryAfter := 5 * time.Second
 	if overloaded {
 		retryAfter = time.Second
@@ -232,16 +269,8 @@ func (e *streamWritten) Error() string {
 	return fmt.Sprintf("stream response already written: status %d", e.Status)
 }
 func emptyAttemptsBody(model string) []byte {
-	body, err := json.Marshal(map[string]any{
-		"error": map[string]any{
-			"message": fmt.Sprintf("routre recorded no upstream attempt for model %q (all-failed state is a routre bug, please report it)", model),
-			"type":    "internal_error",
-			"model":   model,
-		},
-	})
-	if err != nil {
-		return []byte(`{"error":{"message":"routre internal error: no upstream attempt recorded","type":"internal_error"}}`)
-	}
+	msg := fmt.Sprintf("routre recorded no upstream attempt for model %q (all-failed state is a routre bug, please report it)", model)
+	body, _ := json.Marshal(map[string]any{"error": map[string]any{"message": msg, "type": "internal_error", "model": model}})
 	return body
 }
 func writeUpstreamError(w http.ResponseWriter, status int, ct string, body []byte, model string, retry retryInfo) {
@@ -257,88 +286,6 @@ func writeUpstreamError(w http.ResponseWriter, status int, ct string, body []byt
 		}
 	}
 	writeStatus(w, status, body, ct)
-}
-func (p *Pipeline) Stream(ctx context.Context, req Request, w http.ResponseWriter) (*Phases, error) {
-	api, env, requested, processed := p.prepare(req.Body, req.Path)
-	clientFmt := api
-	debugf("stream request %q client=%q api=%v", requested, req.Client, api)
-	if e, ok := p.cacheLookup(env, req.Client, requested, clientFmt, processed, true); ok {
-		w.Header().Set("Content-Type", e.ContentType)
-		w.Header().Set("X-Llrouter-Cache", "hit")
-		w.Header().Set("X-Llrouter-Streaming", "true")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(e.Body)
-		if f, ok := w.(http.Flusher); ok {
-			f.Flush()
-		}
-		return nil, nil
-	}
-	cands := p.candidates(requested)
-	if len(cands) == 0 {
-		body, hdr := p.noCandidatesBody(requested)
-		if hdr == nil {
-			hdr = http.Header{"Content-Type": []string{"application/json"}}
-		}
-		copyHeader(w.Header(), hdr)
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write(body)
-		return nil, &streamWritten{Status: http.StatusServiceUnavailable}
-	}
-	runner := newRunner(p.router, p.handlers.refreshCredentials)
-	runner.SetTimeouts(p.cfg.Get().Timeouts)
-	result := runner.Run(ctx, cands, func(ctx context.Context, cand router.Candidate, attempt int, budget time.Duration) evalResult {
-		return p.evalAttempt(ctx, cand, w, req.Header, api, requested, req.Body, env, req.Client, clientFmt, budget, true)
-	})
-	if result.OK {
-		return result.Phases, nil
-	}
-	if result.Emitted {
-		if result.Written == nil {
-			return result.Phases, nil
-		}
-		return result.Phases, result.Written
-	}
-	allOverloaded := allClass(result.TryLog, router.ErrOverloaded)
-	result.TryLog = appendBudgetOutcome(result.TryLog, result)
-	if len(result.TryLog) == 0 {
-		debugf("all-failed with empty tryLog for %q — no upstream attempt recorded", requested)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadGateway)
-		_, _ = w.Write(emptyAttemptsBody(requested))
-		return result.Phases, &streamWritten{Status: http.StatusBadGateway}
-	}
-	retryAfter := 5 * time.Second
-	if allOverloaded {
-		retryAfter = time.Second
-	}
-	failures.Render(w, failures.KindAllFailed, requested, result.TryLog, retryAfter)
-	return result.Phases, &streamWritten{Status: http.StatusServiceUnavailable}
-}
-func (p *Pipeline) generationTimeout() time.Duration {
-	if d := p.cfg.Get().Timeouts.Generation(); d > 0 {
-		return d
-	}
-	return generationBackstop
-}
-func (p *Pipeline) attemptBudget(slice time.Duration) attemptBudget {
-	b := attemptBudget{Soft: slice, Ceiling: slice}
-	if candidateFailoverBudget != DefaultCandidateFailoverBudget || requestFailoverBudget != DefaultRequestFailoverBudget {
-		return b
-	}
-	t := p.cfg.Get().Timeouts
-	if t.ExtensionSeconds <= 0 || slice <= 0 {
-		return b
-	}
-	ceiling := t.Header()
-	if ceiling < slice {
-		ceiling = slice
-	}
-	if extra := slice + t.Extension(); extra < ceiling {
-		ceiling = extra
-	}
-	b.Ceiling = ceiling
-	b.Extension = t.Extension()
-	return b
 }
 func isNativeResponses(baseURL string) bool { return strings.Contains(baseURL, "opencode.ai") }
 func (p *Pipeline) preparePayload(api apiFormat, clientFmt apiFormat, cand router.Candidate, requested string, processed []byte) ([]byte, error) {
@@ -356,21 +303,22 @@ func (p *Pipeline) preparePayload(api apiFormat, clientFmt apiFormat, cand route
 		}
 		payload := cand.Payload(translated, requested)
 		payload = clampPayload(payload, cand.Provider.Provider.MaxTokens)
-		if kind == "anthropic" && p.cfg.Get().Cache.PromptCache {
-			payload = injectPromptCache(payload)
-		}
 		return payload, nil
 	}
 	payload := cand.Payload(processed, requested)
-	if crossKindRequest(api, kind) {
+	if api != fmtResponses && api != apiFormat(dialect.KindToFormat(kind)) {
 		translated, terr := p.d.Request(dialect.Format(api), dialect.KindToFormat(kind), processed)
 		if terr != nil {
 			return nil, terr
 		}
 		payload = translated
 		if cand.Upstream != requested {
-			if rewritten, rerr := rewriteModel(payload, cand.Upstream); rerr == nil {
-				payload = rewritten
+			var doc map[string]any
+			if json.Unmarshal(payload, &doc) == nil {
+				doc["model"] = cand.Upstream
+				if out, err := json.Marshal(doc); err == nil {
+					payload = out
+				}
 			}
 		}
 		payload = clampPayload(payload, cand.Provider.Provider.MaxTokens)
@@ -379,16 +327,6 @@ func (p *Pipeline) preparePayload(api apiFormat, clientFmt apiFormat, cand route
 		payload = injectPromptCache(payload)
 	}
 	return payload, nil
-}
-func mustJSON(v any) string {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return "null"
-	}
-	return string(b)
-}
-func crossKindRequest(api apiFormat, kind string) bool {
-	return api != fmtResponses && api != apiFormat(dialect.KindToFormat(kind))
 }
 func (p *Pipeline) evalAttempt(ctx context.Context, cand router.Candidate, w http.ResponseWriter, header http.Header, api apiFormat, requested string, body []byte, env *envelope, client string, clientFmt apiFormat, budget time.Duration, streaming bool) evalResult {
 	processed := env.body
@@ -399,21 +337,31 @@ func (p *Pipeline) evalAttempt(ctx context.Context, cand router.Candidate, w htt
 	}
 	kind := cand.Provider.Provider.Kind
 	dummyReq := &http.Request{Header: header}
-	var (
-		relayCtx context.Context
-		cancel   context.CancelFunc
-		out      http.ResponseWriter
-	)
+	var relayCtx context.Context
+	var cancel context.CancelFunc
+	var out http.ResponseWriter
 	if streaming {
 		relayCtx, cancel = context.WithCancel(ctx)
 		out = w
 	} else {
-		relayCtx, cancel = context.WithTimeout(ctx, p.generationTimeout())
+		timeout := generationBackstop
+		if d := p.cfg.Get().Timeouts.Generation(); d > 0 {
+			timeout = d
+		}
+		relayCtx, cancel = context.WithTimeout(ctx, timeout)
 		out = &responseRecorder{header: make(http.Header)}
 	}
 	defer cancel()
 	relayStart := time.Now()
-	status, respBody, ct, retryAfter, susage, rerr := p.handlers.relay(relayCtx, out, cand.Provider.Provider.BaseURL, dummyReq, payload, streaming, kind, cand.Provider.Provider.APIKeyEnv, api, clientFmt, p.attemptBudget(budget), cacheableRequest(clientFmt, processed))
+	attempt := attemptBudget{Soft: budget, Ceiling: budget}
+	if t := p.cfg.Get().Timeouts; candidateFailoverBudget == DefaultCandidateFailoverBudget && requestFailoverBudget == DefaultRequestFailoverBudget && t.ExtensionSeconds > 0 && budget > 0 {
+		attempt.Ceiling = max(t.Header(), budget)
+		if extra := budget + t.Extension(); extra < attempt.Ceiling {
+			attempt.Ceiling = extra
+		}
+		attempt.Extension = t.Extension()
+	}
+	status, respBody, ct, retryAfter, susage, rerr := p.handlers.relay(relayCtx, out, cand.Provider.Provider.BaseURL, dummyReq, payload, streaming, kind, cand.Provider.Provider.APIKeyEnv, api, clientFmt, attempt, cacheableRequest(clientFmt, processed))
 	if rerr == nil && clientFmt == fmtResponses && isReasoningStateError(status, respBody) {
 		if sanitized := sanitizeResponsesPayload(processed); string(sanitized) != string(processed) {
 			if sp, serr := p.preparePayload(api, clientFmt, cand, requested, sanitized); serr == nil {
@@ -421,7 +369,7 @@ func (p *Pipeline) evalAttempt(ctx context.Context, cand router.Candidate, w htt
 				if !streaming {
 					out = &responseRecorder{header: make(http.Header)}
 				}
-				status, respBody, ct, retryAfter, susage, rerr = p.handlers.relay(relayCtx, out, cand.Provider.Provider.BaseURL, dummyReq, sp, streaming, kind, cand.Provider.Provider.APIKeyEnv, api, clientFmt, p.attemptBudget(budget), cacheableRequest(clientFmt, processed))
+				status, respBody, ct, retryAfter, susage, rerr = p.handlers.relay(relayCtx, out, cand.Provider.Provider.BaseURL, dummyReq, sp, streaming, kind, cand.Provider.Provider.APIKeyEnv, api, clientFmt, attempt, cacheableRequest(clientFmt, processed))
 			}
 		}
 	}
@@ -474,29 +422,28 @@ func (p *Pipeline) evalAttempt(ctx context.Context, cand router.Candidate, w htt
 			ct = "application/json"
 		}
 		sendBody := respBody
-		if kind == "gemini" && clientFmt != fmtResponses {
-			if clientFmt == fmtAnthropic {
-				if ab, aerr := dialect.GeminiToAnthropic(respBody, requested); aerr == nil {
-					respBody, sendBody = ab, ab
-				}
-			} else if gb, gerr := dialect.GeminiToOpenAI(respBody, requested); gerr == nil {
+		switch {
+		case kind == "gemini" && clientFmt == fmtAnthropic:
+			if ab, aerr := dialect.GeminiToAnthropic(respBody, requested); aerr == nil {
+				respBody, sendBody = ab, ab
+			}
+		case kind == "gemini" && clientFmt != fmtResponses:
+			if gb, gerr := dialect.GeminiToOpenAI(respBody, requested); gerr == nil {
 				respBody, sendBody = gb, gb
 			}
-		}
-		if kind == "anthropic" && clientFmt == fmtOpenAI {
+		case kind == "anthropic" && clientFmt == fmtOpenAI:
 			if ab, aerr := dialect.AnthropicToOpenAIResponse(respBody); aerr == nil {
 				respBody, sendBody = ab, ab
 			}
-		}
-		if clientFmt == fmtResponses && !isNativeResponses(cand.Provider.Provider.BaseURL) {
+		case clientFmt == fmtResponses && !isNativeResponses(cand.Provider.Provider.BaseURL):
 			if wrapped, werr := dialect.OpenAIToResponses(respBody, requested); werr == nil {
 				sendBody = wrapped
 			}
 		}
-		prompt, completion, reportedCost, cacheRead, cacheCreation := NewExtractor().ExtractNonStreaming(respBody, body)
+		prompt, completion, reportedCost, cacheRead, cacheCreation := usageFromBody(respBody, body)
 		p.usage.RecordFull(client, requested, prompt, completion, int64(env.rtkSaved), 0, cacheRead, cacheCreation, pricesOf(p.cfg.Get(), cand.Provider.Provider.Name), reportedCost)
 		if cacheableRequest(clientFmt, processed) {
-			p.cache.Put(env.key, cacheEntry(respBody, ct, prompt, completion))
+			p.cache.Put(env.key, cache.Entry{Body: respBody, ContentType: ct, PromptTokens: prompt, CompletionTokens: completion})
 		}
 		p.metrics.Request(client, cand.Provider.Provider.Name, requested, "ok")
 		p.metrics.CacheRead(cand.Provider.Provider.Name, cacheRead)
@@ -507,20 +454,13 @@ func (p *Pipeline) evalAttempt(ctx context.Context, cand router.Candidate, w htt
 		}
 		return evalResult{OK: true, Response: &Response{StatusCode: status, Body: sendBody, ContentType: ct, Header: hdr, Provider: cand.Provider.Provider.Name}, Phases: phases}
 	}
-	res := p.statusFail(cand, requested, status, respBody, ct, retryAfter, streaming, w)
-	if res.Emitted {
-		res.Phases = phases
-	}
-	return res
-}
-func (p *Pipeline) statusFail(cand router.Candidate, requested string, status int, body []byte, ct string, retry retryInfo, streaming bool, w http.ResponseWriter) evalResult {
 	name := cand.Provider.Provider.Name
-	class := router.ClassifyStatusBody(status, body)
+	class := router.ClassifyStatusBody(status, respBody)
 	errStatus := fmt.Errorf("provider %s: status %d (%v)", name, status, class)
 	if class == router.ErrAuth || class == router.ErrCredits {
 		if class == router.ErrCredits {
 			p.metrics.Failure(name, class.String())
-			p.router.ReportFailureWithBackoff(cand.Provider, class, retry.After)
+			p.router.ReportFailureWithBackoff(cand.Provider, class, retryAfter.After)
 		}
 		return evalResult{Err: errStatus, Class: class}
 	}
@@ -529,18 +469,18 @@ func (p *Pipeline) statusFail(cand router.Candidate, requested string, status in
 			return evalResult{Err: fmt.Errorf("provider %s rejected model %q (HTTP %d)", name, cand.Upstream, status), Class: class}
 		}
 		if streaming {
-			writeUpstreamError(w, status, ct, body, requested, retry)
+			writeUpstreamError(w, status, ct, respBody, requested, retryAfter)
 			p.metrics.Failure(name, class.String())
-			return evalResult{OK: true, Err: errStatus, Class: class, Emitted: true, Written: &streamWritten{Status: status, Provider: name}}
+			return evalResult{OK: true, Err: errStatus, Class: class, Emitted: true, Phases: phases, Written: &streamWritten{Status: status, Provider: name}}
 		}
-		hdr := passthroughHeaders(requested, retry)
+		hdr := passthroughHeaders(requested, retryAfter)
 		if ct != "" {
 			hdr.Set("Content-Type", ct)
 		}
-		return evalResult{OK: true, Response: &Response{StatusCode: status, Body: body, ContentType: ct, Header: hdr}, Class: class}
+		return evalResult{OK: true, Response: &Response{StatusCode: status, Body: respBody, ContentType: ct, Header: hdr}, Class: class}
 	}
 	p.metrics.Failure(name, class.String())
-	p.router.ReportFailureWithBackoff(cand.Provider, class, retry.After)
+	p.router.ReportFailureWithBackoff(cand.Provider, class, retryAfter.After)
 	return evalResult{Err: errStatus, Class: class, Retryable: true}
 }
 func clampPayload(payload []byte, ceiling int64) []byte {
@@ -548,7 +488,7 @@ func clampPayload(payload []byte, ceiling int64) []byte {
 		return payload
 	}
 	var doc map[string]any
-	if err := json.Unmarshal(payload, &doc); err != nil {
+	if json.Unmarshal(payload, &doc) != nil {
 		return payload
 	}
 	changed := false
@@ -559,29 +499,21 @@ func clampPayload(payload []byte, ceiling int64) []byte {
 				promptEst = tokenize.ClampCount(string(mb))
 			}
 		}
-		maxAllowed := ceiling - promptEst - 512
-		if maxAllowed < 1024 {
-			maxAllowed = 1024
-		}
-		if n > maxAllowed {
-			doc["max_tokens"] = maxAllowed
-			changed = true
+		if maxAllowed := max(ceiling-promptEst-512, 1024); n > maxAllowed {
+			doc["max_tokens"], changed = maxAllowed, true
 		}
 	}
-	if gc, ok := doc["generationConfig"].(map[string]any); ok {
-		if n, ok := jsonInt(gc["maxOutputTokens"]); ok && n > ceiling {
-			gc["maxOutputTokens"] = ceiling
-			changed = true
-		}
+	gc, ok := doc["generationConfig"].(map[string]any)
+	if n, ok2 := jsonInt(gc["maxOutputTokens"]); ok && ok2 && n > ceiling {
+		gc["maxOutputTokens"], changed = ceiling, true
 	}
 	if !changed {
 		return payload
 	}
-	out, err := json.Marshal(doc)
-	if err != nil {
-		return payload
+	if out, err := json.Marshal(doc); err == nil {
+		return out
 	}
-	return out
+	return payload
 }
 func jsonInt(v any) (int64, bool) { f, ok := v.(float64); return int64(f), ok }
 
@@ -614,24 +546,6 @@ const DefaultCandidateFailoverBudget, DefaultRequestFailoverBudget = 45 * time.S
 
 var candidateFailoverBudget, requestFailoverBudget = DefaultCandidateFailoverBudget, DefaultRequestFailoverBudget
 
-func newRunner(r *router.Router, refresh refreshFn) *candidateRunner {
-	return &candidateRunner{
-		router:          r,
-		maxAttempt:      1 + retryTransientAttempts,
-		refresh:         refresh,
-		candidateBudget: candidateFailoverBudget,
-		requestBudget:   requestFailoverBudget,
-	}
-}
-func (r *candidateRunner) SetTimeouts(t config.TimeoutsConfig) {
-	if d := t.Candidate(); d > 0 && candidateFailoverBudget == DefaultCandidateFailoverBudget {
-		r.candidateBudget = d
-	}
-	if d := t.Request(); d > 0 && requestFailoverBudget == DefaultRequestFailoverBudget {
-		r.requestBudget = d
-	}
-}
-
 type runnerResult struct {
 	Response                     *Response
 	TryLog                       []failures.Outcome
@@ -643,34 +557,20 @@ type runnerResult struct {
 }
 
 func (r *candidateRunner) Run(ctx context.Context, cands []router.Candidate, eval evalFn) runnerResult {
+	requestBudget, candidateBudget := r.requestBudget, r.candidateBudget
 	tryLog := make([]failures.Outcome, 0, len(cands))
-	requestBudget := r.requestBudget
-	if requestBudget <= 0 {
-		requestBudget = requestFailoverBudget
-	}
-	candidateBudget := r.candidateBudget
-	if candidateBudget <= 0 {
-		candidateBudget = candidateFailoverBudget
-	}
 	deadline := time.Now().Add(requestBudget)
-	untried := len(cands)
 	skipped := 0
 	for i, cand := range cands {
 		if time.Until(deadline) <= 0 {
 			skipped = len(cands) - i
 			break
 		}
-		slice := time.Until(deadline) / time.Duration(untried)
-		if slice > candidateBudget {
-			slice = candidateBudget
-		}
+		slice := min(time.Until(deadline)/time.Duration(len(cands)-i), candidateBudget)
 		candDeadline := time.Now().Add(slice)
-		untried--
-		var (
-			lastErr   error
-			lastClass router.ErrClass
-			tried     bool
-		)
+		var lastErr error
+		var lastClass router.ErrClass
+		tried := false
 		for attempt := 0; attempt < r.maxAttempt; attempt++ {
 			budget := time.Until(candDeadline)
 			if budget <= 0 {
@@ -685,58 +585,33 @@ func (r *candidateRunner) Run(ctx context.Context, cands []router.Candidate, eva
 				return runnerResult{OK: false, TryLog: tryLog, Written: res.Written}
 			}
 			if res.Err != nil {
-				lastErr = res.Err
-				lastClass = res.Class
+				lastErr, lastClass = res.Err, res.Class
 			}
-			if res.Class == router.ErrAuth && r.refresh != nil {
-				if r.refresh(cand.Provider.Provider.APIKeyEnv) {
-					continue
-				}
+			if res.Class == router.ErrAuth && r.refresh != nil && r.refresh(cand.Provider.Provider.APIKeyEnv) {
+				continue
 			}
 			if attempt+1 < r.maxAttempt && res.Retryable && res.Class == router.ErrNetwork {
 				continue
 			}
 			break
 		}
-		if tried {
-			tryLog = append(tryLog, buildOutcome(cand, lastErr, lastClass, r.router))
-		} else {
+		if !tried {
 			skipped++
+			continue
 		}
+		entry := failures.Outcome{Provider: cand.Provider.Provider.Name, Kind: cand.Provider.Provider.Kind, Class: lastClass.String()}
+		if lastErr != nil {
+			entry.Err = lastErr.Error()
+		}
+		if r.router != nil {
+			entry.Cooldown = r.router.CooldownRemaining(cand.Provider)
+		}
+		tryLog = append(tryLog, entry)
 	}
 	return runnerResult{OK: false, TryLog: tryLog, BudgetExhausted: skipped > 0, Untried: skipped, Budget: requestBudget}
 }
-func buildOutcome(cand router.Candidate, lastErr error, lastClass router.ErrClass, r *router.Router) failures.Outcome {
-	entry := failures.Outcome{
-		Provider: cand.Provider.Provider.Name,
-		Kind:     cand.Provider.Provider.Kind,
-		Class:    lastClass.String(),
-	}
-	if lastErr != nil {
-		entry.Err = lastErr.Error()
-	}
-	if r != nil {
-		if cd := r.CooldownRemaining(cand.Provider); cd > 0 {
-			entry.Cooldown = cd
-		}
-	}
-	return entry
-}
 
 const retryTransientAttempts, cacheKeyVersion = 1, "v3:"
-
-func rewriteModel(body []byte, model string) ([]byte, error) {
-	var doc map[string]any
-	if err := json.Unmarshal(body, &doc); err != nil {
-		return body, nil
-	}
-	doc["model"] = model
-	out, err := json.Marshal(doc)
-	if err != nil {
-		return body, nil
-	}
-	return out, nil
-}
 
 type apiFormat = dialect.Format
 
@@ -752,40 +627,25 @@ func (h *Handlers) route(w http.ResponseWriter, r *http.Request, _ apiFormat) {
 	defer func() {
 		entry.LatencyMS = time.Since(start).Milliseconds()
 		if phases != nil {
-			entry.DialMS = phases.DialMS
-			entry.HeadersMS = phases.HeadersMS
-			entry.TTFBMS = phases.TTFBMS
-			entry.TotalMS = phases.TotalMS
+			entry.DialMS, entry.HeadersMS, entry.TTFBMS, entry.TotalMS = phases.DialMS, phases.HeadersMS, phases.TTFBMS, phases.TotalMS
 		}
 		reqlog.Write(entry)
 	}()
 	body, err := readBodyN(r.Body, maxRequestBody, r.ContentLength)
 	if err != nil {
-		entry = reqlog.Entry{Client: client, Status: http.StatusRequestEntityTooLarge, Class: "error"}
-		h.Metrics.Request(client, "", "", "error")
-		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
-			"error": map[string]any{"message": "request body too large", "type": "invalid_request_error"},
-		})
+		entry = h.reject(w, client, http.StatusRequestEntityTooLarge, "request body too large")
 		return
 	}
 	if len(body) == 0 {
-		entry = reqlog.Entry{Client: client, Status: http.StatusBadRequest, Class: "error"}
-		h.Metrics.Request(client, "", "", "error")
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error": map[string]any{"message": "empty request body", "type": "invalid_request_error"},
-		})
+		entry = h.reject(w, client, http.StatusBadRequest, "empty request body")
 		return
 	}
 	if h.pipeline != nil {
 		ctx := r.Context()
 		req := Request{Body: body, Path: r.URL.Path, Header: r.Header, Client: client}
-		if isStreaming(body) {
-			ph, serr := h.pipeline.Stream(ctx, req, w)
-			phases = ph
-			if serr == nil {
-				entry = reqlog.Entry{Client: client, Model: modelFromBody(body), Status: http.StatusOK, Class: "ok", Stream: true}
-				return
-			}
+		if dialect.IsStreaming(body) {
+			var serr error
+			phases, serr = h.pipeline.Stream(ctx, req, w)
 			entry = streamOutcomeEntry(client, modelFromBody(body), serr)
 			return
 		}
@@ -796,13 +656,9 @@ func (h *Handlers) route(w http.ResponseWriter, r *http.Request, _ apiFormat) {
 			if resp.Provider != "" {
 				reqModel = resp.Provider
 			}
-			class := "ok"
+			class := statusClass(resp.StatusCode)
 			if resp.FromCache {
 				class = "cache"
-			} else if resp.StatusCode >= 500 {
-				class = "all_failed"
-			} else if resp.StatusCode >= 400 {
-				class = "error"
 			}
 			entry = reqlog.Entry{Client: client, Model: reqModel, Provider: resp.Provider, Status: resp.StatusCode, Class: class, PromptTokens: tokenize.CountCapped(string(body))}
 			copyHeader(w.Header(), resp.Header)
@@ -814,38 +670,42 @@ func (h *Handlers) route(w http.ResponseWriter, r *http.Request, _ apiFormat) {
 			return
 		}
 	}
-	h.Metrics.Request(client, "", modelFromBody(body), "all_failed")
-	entry = reqlog.Entry{Client: client, Model: modelFromBody(body), Status: http.StatusServiceUnavailable, Class: "all_failed"}
+	model := modelFromBody(body)
+	h.Metrics.Request(client, "", model, "all_failed")
+	entry = reqlog.Entry{Client: client, Model: model, Status: http.StatusServiceUnavailable, Class: "all_failed"}
 	w.Header().Set("Retry-After", "5")
 	writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 		"error": map[string]any{"message": "all providers unavailable", "type": "all_providers_failed"},
 	})
 }
-func isStreaming(body []byte) bool { return dialect.IsStreaming(body) }
-func streamOutcomeEntry(client, model string, err error) reqlog.Entry {
-	success := reqlog.Entry{Client: client, Model: model, Status: http.StatusOK, Class: "ok", Stream: true}
-	if err == nil {
-		return success
-	}
-	var sw *streamWritten
-	if errors.As(err, &sw) {
-		if sw == nil {
-			return success
-		}
-		e := reqlog.Entry{Client: client, Model: model, Status: sw.Status, Provider: sw.Provider, Stream: true}
-		if sw.Status >= 500 {
-			e.Class = "all_failed"
-		} else if sw.Status >= 400 {
-			e.Class = "error"
-		} else {
-			e.Class = "ok"
-		}
-		return e
-	}
-	return reqlog.Entry{Client: client, Model: model, Status: http.StatusServiceUnavailable, Class: "all_failed", Stream: true}
+func (h *Handlers) reject(w http.ResponseWriter, client string, status int, msg string) reqlog.Entry {
+	h.Metrics.Request(client, "", "", "error")
+	writeJSON(w, status, map[string]any{
+		"error": map[string]any{"message": msg, "type": "invalid_request_error"},
+	})
+	return reqlog.Entry{Client: client, Status: status, Class: "error"}
 }
-func cacheEntry(b []byte, ct string, p, c int64) cache.Entry {
-	return cache.Entry{Body: b, ContentType: ct, PromptTokens: p, CompletionTokens: c}
+func streamOutcomeEntry(client, model string, err error) reqlog.Entry {
+	var sw *streamWritten
+	if err == nil || (errors.As(err, &sw) && sw == nil) {
+		return reqlog.Entry{Client: client, Model: model, Status: http.StatusOK, Class: "ok", Stream: true}
+	}
+	e := reqlog.Entry{Client: client, Model: model, Status: http.StatusServiceUnavailable, Class: "all_failed", Stream: true}
+	if sw != nil {
+		e.Status, e.Provider = sw.Status, sw.Provider
+		e.Class = statusClass(sw.Status)
+	}
+	return e
+}
+func statusClass(status int) string {
+	switch {
+	case status >= 500:
+		return "all_failed"
+	case status >= 400:
+		return "error"
+	default:
+		return "ok"
+	}
 }
 func copyHeader(dst, src http.Header) {
 	for k, vv := range src {
@@ -877,32 +737,29 @@ func debugf(format string, args ...any) {
 	if !debugEnabled {
 		return
 	}
-	if debugLogger != nil {
-		debugLogger.Printf("[DEBUG proxy] "+format, args...)
-		return
+	l := debugLogger
+	if l == nil {
+		l = log.Default()
 	}
-	log.Printf("[DEBUG proxy] "+format, args...)
+	l.Printf("[DEBUG proxy] "+format, args...)
 }
+
+var clientNeedles = [...]struct{ needle, name string }{
+	{"opencode", "opencode"}, {"claude", "claude-code"}, {"codex", "codex"},
+	{"cursor", "cursor"}, {"cline", "cline"}, {"continue", "continue"},
+}
+
 func clientName(r *http.Request) string {
 	ua := strings.ToLower(r.Header.Get("User-Agent"))
-	switch {
-	case strings.Contains(ua, "opencode"):
-		return "opencode"
-	case strings.Contains(ua, "claude"):
-		return "claude-code"
-	case strings.Contains(ua, "codex"):
-		return "codex"
-	case strings.Contains(ua, "cursor"):
-		return "cursor"
-	case strings.Contains(ua, "cline"):
-		return "cline"
-	case strings.Contains(ua, "continue"):
-		return "continue"
-	case ua != "":
-		return ua
-	default:
-		return "unknown"
+	for _, c := range clientNeedles {
+		if strings.Contains(ua, c.needle) {
+			return c.name
+		}
 	}
+	if ua != "" {
+		return ua
+	}
+	return "unknown"
 }
 func modelFromBody(body []byte) string { return jsonx.Model(body) }
 func usageFromBody(respBody, reqBody []byte) (prompt, completion int64, cost float64, cacheRead, cacheCreation int64) {
@@ -920,15 +777,14 @@ func usageFromBody(respBody, reqBody []byte) (prompt, completion int64, cost flo
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(respBody, &doc); err == nil && doc.Usage.PromptTokens > 0 {
-		cr := doc.Usage.CacheReadInputTokens
-		if cr == 0 {
-			cr = doc.Usage.PromptTokensDetails.CachedTokens
+		cacheRead, cacheCreation = doc.Usage.CacheReadInputTokens, doc.Usage.CacheCreationInputTokens
+		if cacheRead == 0 {
+			cacheRead = doc.Usage.PromptTokensDetails.CachedTokens
 		}
-		cc := doc.Usage.CacheCreationInputTokens
-		if cc == 0 {
-			cc = doc.Usage.PromptTokensDetails.CacheCreationTokens
+		if cacheCreation == 0 {
+			cacheCreation = doc.Usage.PromptTokensDetails.CacheCreationTokens
 		}
-		return doc.Usage.PromptTokens, doc.Usage.CompletionTokens, doc.Usage.Cost, cr, cc
+		return doc.Usage.PromptTokens, doc.Usage.CompletionTokens, doc.Usage.Cost, cacheRead, cacheCreation
 	}
 	return tokenize.CountCapped(string(reqBody)), 0, 0, 0, 0
 }
@@ -941,13 +797,6 @@ func pricesOf(c config.Config, providerName string) usage.Prices {
 		}
 	}
 	return usage.Prices{}
-}
-
-type Extractor struct{}
-
-func NewExtractor() *Extractor { return &Extractor{} }
-func (e *Extractor) ExtractNonStreaming(respBody, reqBody []byte) (prompt, completion int64, cost float64, cacheRead, cacheCreation int64) {
-	return usageFromBody(respBody, reqBody)
 }
 
 type envelope struct {
@@ -976,22 +825,16 @@ var generationBackstop = 5 * time.Minute
 
 type firstByteBody struct {
 	io.ReadCloser
-	firstByte chan struct{}
-	state     atomic.Int32
-	timedOut  atomic.Bool
-	timer     *time.Timer
+	state    atomic.Int32
+	timedOut atomic.Bool
+	timer    *time.Timer
 }
 
 func (b *firstByteBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if n > 0 {
 		if b.state.CompareAndSwap(0, 1) {
-			if b.firstByte != nil {
-				close(b.firstByte)
-			}
-			if b.timer != nil {
-				b.timer.Stop()
-			}
+			b.timer.Stop()
 		} else if b.state.Load() == 2 {
 			return 0, errFirstByteTimeout
 		}
@@ -1006,12 +849,6 @@ func (b *firstByteBody) onTimeout() {
 }
 
 var errFirstByteTimeout = errors.New("no upstream body byte within budget")
-
-func watchFirstByte(body io.ReadCloser, budget time.Duration) *firstByteBody {
-	b := &firstByteBody{ReadCloser: body, firstByte: make(chan struct{})}
-	b.timer = time.AfterFunc(budget, b.onTimeout)
-	return b
-}
 
 type retryInfo struct {
 	After time.Duration
@@ -1041,19 +878,11 @@ type attemptBudget struct {
 }
 type upstreamTrace struct{ wroteRequest, extended atomic.Bool }
 
-func (t *upstreamTrace) clientTrace() *httptrace.ClientTrace {
-	return &httptrace.ClientTrace{
-		WroteRequest: func(httptrace.WroteRequestInfo) { t.wroteRequest.Store(true) },
-	}
-}
-func (t *upstreamTrace) alive() bool { return t.wroteRequest.Load() }
-
 type headerWait struct {
-	mu      sync.Mutex
-	claimed bool
-	timer   *time.Timer
-	timer2  *time.Timer
-	cancel  context.CancelFunc
+	mu            sync.Mutex
+	claimed       bool
+	timer, timer2 *time.Timer
+	cancel        context.CancelFunc
 }
 
 func (w *headerWait) claim() bool {
@@ -1078,24 +907,21 @@ func (w *headerWait) onTimeout() {
 	w.cancel()
 }
 func (w *headerWait) stopTimersLocked() {
-	if w.timer != nil {
-		w.timer.Stop()
-	}
+	w.timer.Stop()
 	if w.timer2 != nil {
 		w.timer2.Stop()
 	}
 }
 func (h *Handlers) doWithBudgetAdaptive(req *http.Request, b attemptBudget, tr *upstreamTrace) (*http.Response, context.CancelFunc, error) {
-	soft := b.Soft
+	soft, ceiling := b.Soft, max(b.Ceiling, b.Soft)
 	if soft <= 0 {
-		soft = b.Ceiling
+		soft, ceiling = b.Ceiling, b.Ceiling
 	}
-	ceiling := max(b.Ceiling, soft)
 	reqCtx, cancel := context.WithCancel(req.Context())
 	w := &headerWait{cancel: cancel}
 	w.mu.Lock()
 	w.timer = time.AfterFunc(soft, func() {
-		if b.Extension > 0 && tr != nil && tr.alive() && ceiling > soft {
+		if b.Extension > 0 && tr != nil && tr.wroteRequest.Load() && ceiling > soft {
 			extra := min(b.Extension, ceiling-soft)
 			debugf("slow upstream: headers after %s, extending %s (ceiling %s)", soft, extra, ceiling)
 			tr.extended.Store(true)
@@ -1160,34 +986,29 @@ func (h *Handlers) buildUpstreamRequest(ctx context.Context, baseURL, kind, path
 	}
 	return req, nil
 }
-func upstreamPath(fmt apiFormat, kind, baseURL string, payload []byte, stream bool) string {
-	if fmt == fmtResponses && isNativeResponses(baseURL) {
-		return "/v1/responses"
-	}
-	switch kind {
-	case "anthropic":
-		return "/v1/messages"
-	case "gemini":
-		p := "/v1beta/models/" + modelFromBody(payload) + ":generateContent"
-		if stream {
-			p += "?alt=sse"
+func (h *Handlers) relay(ctx context.Context, w http.ResponseWriter, baseURL string, r *http.Request, payload []byte, streaming bool, kind, apiKeyEnv string, _ apiFormat, clientFmt apiFormat, budgets attemptBudget, capture bool) (int, []byte, string, retryInfo, streamUsage, error) {
+	path := "/v1/chat/completions"
+	switch {
+	case clientFmt == fmtResponses && isNativeResponses(baseURL):
+		path = "/v1/responses"
+	case kind == "anthropic":
+		path = "/v1/messages"
+	case kind == "gemini":
+		path = "/v1beta/models/" + modelFromBody(payload) + ":generateContent"
+		if streaming {
+			path += "?alt=sse"
 		}
-		return p
-	default:
-		return "/v1/chat/completions"
 	}
-}
-func (h *Handlers) relayAttempt(ctx context.Context, baseURL, path string, r *http.Request, payload []byte, streaming bool, kind, apiKeyEnv string, budgets attemptBudget) (*http.Response, *firstByteBody, time.Duration, context.CancelFunc, error) {
 	req, err := h.buildUpstreamRequest(ctx, baseURL, kind, path, payload, r, apiKeyEnv, streaming)
 	if err != nil {
-		return nil, nil, 0, nil, err
+		return 0, nil, "", retryInfo{}, streamUsage{}, err
 	}
 	tr := &upstreamTrace{}
-	req = req.WithContext(httptrace.WithClientTrace(req.Context(), tr.clientTrace()))
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { tr.wroteRequest.Store(true) }}))
 	headerStart := time.Now()
 	resp, release, err := h.doWithBudgetAdaptive(req, budgets, tr)
 	if err != nil {
-		return nil, nil, 0, nil, err
+		return 0, nil, "", retryInfo{}, streamUsage{}, err
 	}
 	bodyWindow := budgets.Soft
 	if tr.extended.Load() {
@@ -1197,43 +1018,11 @@ func (h *Handlers) relayAttempt(ctx context.Context, baseURL, path string, r *ht
 	if bodyBudget <= 0 {
 		_ = resp.Body.Close()
 		release()
-		return nil, nil, 0, nil, fmt.Errorf("no upstream body byte within %s: %w", bodyWindow, context.DeadlineExceeded)
+		return 0, nil, "", retryInfo{}, streamUsage{}, fmt.Errorf("no upstream body byte within %s: %w", bodyWindow, context.DeadlineExceeded)
 	}
-	fb := watchFirstByte(resp.Body, bodyBudget)
+	fb := &firstByteBody{ReadCloser: resp.Body}
+	fb.timer = time.AfterFunc(bodyBudget, fb.onTimeout)
 	resp.Body = fb
-	return resp, fb, bodyBudget, release, nil
-}
-func (h *Handlers) relay(ctx context.Context, w http.ResponseWriter, baseURL string, r *http.Request, payload []byte, streaming bool, kind, apiKeyEnv string, _ apiFormat, clientFmt apiFormat, budgets attemptBudget, capture bool) (int, []byte, string, retryInfo, streamUsage, error) {
-	if streaming {
-		return h.relayStream(ctx, w, baseURL, r, payload, kind, apiKeyEnv, clientFmt, budgets, capture)
-	}
-	path := upstreamPath(clientFmt, kind, baseURL, payload, false)
-	resp, fb, bodyBudget, release, err := h.relayAttempt(ctx, baseURL, path, r, payload, false, kind, apiKeyEnv, budgets)
-	if err != nil {
-		return 0, nil, "", retryInfo{}, streamUsage{}, err
-	}
-	defer release()
-	defer fb.timer.Stop()
-	defer resp.Body.Close()
-	limit := int64(maxResponseRead)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		limit = maxUpstreamError
-	}
-	body, err := readBody(resp.Body, limit)
-	if err != nil {
-		if fb.timedOut.Load() || errors.Is(err, errFirstByteTimeout) {
-			return 0, nil, "", retryInfo{}, streamUsage{}, fmt.Errorf("no upstream body byte within %s: %w", bodyBudget, context.DeadlineExceeded)
-		}
-		return 0, nil, "", retryInfo{}, streamUsage{}, fmt.Errorf("read upstream response: %w", err)
-	}
-	return resp.StatusCode, body, resp.Header.Get("Content-Type"), retryInfoFrom(resp.Header), streamUsage{}, nil
-}
-func (h *Handlers) relayStream(ctx context.Context, w http.ResponseWriter, baseURL string, r *http.Request, payload []byte, kind, apiKeyEnv string, from apiFormat, budgets attemptBudget, capture bool) (int, []byte, string, retryInfo, streamUsage, error) {
-	path := upstreamPath(from, kind, baseURL, payload, true)
-	resp, fb, bodyBudget, release, err := h.relayAttempt(ctx, baseURL, path, r, payload, true, kind, apiKeyEnv, budgets)
-	if err != nil {
-		return 0, nil, "", retryInfo{}, streamUsage{}, err
-	}
 	defer release()
 	defer fb.timer.Stop()
 	defer resp.Body.Close()
@@ -1243,18 +1032,31 @@ func (h *Handlers) relayStream(ctx context.Context, w http.ResponseWriter, baseU
 			if fb.timedOut.Load() || errors.Is(rerr, errFirstByteTimeout) {
 				return 0, nil, "", retryInfo{}, streamUsage{}, fmt.Errorf("no upstream body byte within %s: %w", bodyBudget, context.DeadlineExceeded)
 			}
-			return 0, nil, "", retryInfo{}, streamUsage{}, rerr
+			if streaming {
+				return 0, nil, "", retryInfo{}, streamUsage{}, rerr
+			}
+			return 0, nil, "", retryInfo{}, streamUsage{}, fmt.Errorf("read upstream response: %w", rerr)
 		}
-		if h.Logger != nil {
+		if streaming && h.Logger != nil {
 			h.Logger.Printf("[DEBUG upstream] %s%s status=%d body=%.500s payload=%.500s", baseURL, path, resp.StatusCode, string(body), string(payload))
 		}
 		return resp.StatusCode, body, resp.Header.Get("Content-Type"), retryInfoFrom(resp.Header), streamUsage{}, nil
 	}
+	if !streaming {
+		body, rerr := readBody(resp.Body, maxResponseRead)
+		if rerr != nil {
+			if fb.timedOut.Load() || errors.Is(rerr, errFirstByteTimeout) {
+				return 0, nil, "", retryInfo{}, streamUsage{}, fmt.Errorf("no upstream body byte within %s: %w", bodyBudget, context.DeadlineExceeded)
+			}
+			return 0, nil, "", retryInfo{}, streamUsage{}, fmt.Errorf("read upstream response: %w", rerr)
+		}
+		return resp.StatusCode, body, resp.Header.Get("Content-Type"), retryInfoFrom(resp.Header), streamUsage{}, nil
+	}
 	to := apiFormat(dialect.KindToFormat(kind))
-	if from == fmtResponses && isNativeResponses(baseURL) {
+	if clientFmt == fmtResponses && isNativeResponses(baseURL) {
 		to = fmtResponses
 	}
-	susage, serr := h.streamRelay(w, resp, from, to, capture)
+	susage, serr := h.streamRelay(w, resp, clientFmt, to, capture)
 	if serr != nil {
 		if fb.timedOut.Load() || errors.Is(serr, errFirstByteTimeout) {
 			return 0, nil, "", retryInfo{}, streamUsage{}, fmt.Errorf("no upstream body byte within %s: %w", bodyBudget, context.DeadlineExceeded)
@@ -1347,14 +1149,11 @@ func (c *captureWriter) Write(p []byte) (int, error) {
 		return n, err
 	}
 	if !c.failed {
-		if len(c.buf) >= c.max {
+		room := c.max - len(c.buf)
+		if room <= 0 || len(p) > room {
 			c.truncated = true
-		} else if room := c.max - len(c.buf); len(p) > room {
-			c.truncated = true
-			c.buf = append(c.buf, p[:room]...)
-		} else {
-			c.buf = append(c.buf, p...)
 		}
+		c.buf = append(c.buf, p[:max(0, min(room, len(p)))]...)
 	}
 	return n, nil
 }
@@ -1383,7 +1182,7 @@ func relayOpenAIGuaranteeFinish(w io.Writer, upstream io.Reader, flush func()) e
 		if ok {
 			sawFinish = sawFinish || bytes.Contains(raw, []byte("\"finish_reason\":\""))
 			if bytes.Contains(raw, []byte("[DONE]")) && !sawFinish {
-				if _, werr := io.WriteString(w, string(syntheticFinishChunk)); werr != nil {
+				if _, werr := w.Write(syntheticFinishChunk); werr != nil {
 					return nil
 				}
 				sawFinish = true
@@ -1403,7 +1202,7 @@ func relayOpenAIGuaranteeFinish(w io.Writer, upstream io.Reader, flush func()) e
 		}
 	}
 	if !sawFinish {
-		if _, werr := io.WriteString(w, string(syntheticFinishChunk)); werr == nil && flush != nil {
+		if _, werr := w.Write(syntheticFinishChunk); werr == nil && flush != nil {
 			flush()
 		}
 	}
@@ -1414,14 +1213,11 @@ func readRawFrame(br *bufio.Reader) ([]byte, bool, error) {
 	for {
 		line, err := br.ReadString('\n')
 		buf = append(buf, line...)
-		if len(line) > 0 && strings.TrimRight(line, "\r\n") == "" {
+		if (len(line) > 0 && strings.TrimRight(line, "\r\n") == "") || err == io.EOF && len(buf) > 0 {
 			return buf, true, nil
 		}
 		if err != nil {
 			if err == io.EOF {
-				if len(buf) > 0 {
-					return buf, true, nil
-				}
 				return nil, false, io.EOF
 			}
 			return buf, false, err

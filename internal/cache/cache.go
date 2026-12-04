@@ -138,9 +138,8 @@ func (c *Cache) Snapshot() []Record {
 		if !it.exp.After(now) {
 			continue
 		}
-		out = append(out, Record{Key: it.key, Body: it.e.Body, ContentType: it.e.ContentType,
-			PromptTokens: it.e.PromptTokens, CompletionTokens: it.e.CompletionTokens,
-			SSE: it.e.SSE, TTL: it.exp.Sub(now)})
+		out = append(out, Record{Key: it.key, Body: it.e.Body, ContentType: it.e.ContentType, PromptTokens: it.e.PromptTokens,
+			CompletionTokens: it.e.CompletionTokens, SSE: it.e.SSE, TTL: it.exp.Sub(now)})
 	}
 	return out
 }
@@ -152,17 +151,12 @@ func (c *Cache) Restore(recs []Record) (restored, skipped int) {
 	}
 	now := time.Now()
 	for _, r := range recs {
-		if r.Key == "" || r.TTL <= 0 || len(r.Body) == 0 || len(r.Body) > MaxSingleEntryBytes {
+		if _, exists := c.m[r.Key]; exists || r.Key == "" || r.TTL <= 0 || len(r.Body) == 0 || len(r.Body) > MaxSingleEntryBytes {
 			skipped++
 			continue
 		}
-		if _, ok := c.m[r.Key]; ok {
-			skipped++
-			continue
-		}
-		c.m[r.Key] = c.ll.PushFront(&item{key: r.Key,
-			e:   Entry{Body: r.Body, ContentType: r.ContentType, PromptTokens: r.PromptTokens, CompletionTokens: r.CompletionTokens, SSE: r.SSE},
-			exp: now.Add(r.TTL)})
+		c.m[r.Key] = c.ll.PushFront(&item{key: r.Key, exp: now.Add(r.TTL),
+			e: Entry{Body: r.Body, ContentType: r.ContentType, PromptTokens: r.PromptTokens, CompletionTokens: r.CompletionTokens, SSE: r.SSE}})
 		c.size += len(r.Body)
 		restored++
 	}
@@ -187,11 +181,10 @@ func SaveFile(c *Cache, path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, buf.Bytes(), 0o600); err != nil {
+	if err := os.WriteFile(path+".tmp", buf.Bytes(), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return os.Rename(path+".tmp", path)
 }
 func LoadFile(c *Cache, path string) (restored, skipped int, err error) {
 	f, err := os.Open(path)

@@ -21,12 +21,9 @@ const usageCarryMax = 64 << 10
 var reUsage = regexp.MustCompile(`"(prompt_tokens|input_tokens|completion_tokens|output_tokens|cached_tokens|cache_read_input_tokens|cachedContentTokenCount|cache_creation_input_tokens)":\s*(\d+)`)
 
 type usageSniffer struct {
-	r             io.Reader
-	carry         []byte
-	prompt        int64
-	completion    int64
-	cacheRead     int64
-	cacheCreation int64
+	r     io.Reader
+	carry []byte
+	streamUsage
 }
 
 func newUsageSniffer(r io.Reader) *usageSniffer { return &usageSniffer{r: r} }
@@ -66,9 +63,7 @@ func (u *usageSniffer) scan(b []byte) {
 		}
 	}
 }
-func (u *usageSniffer) usage() streamUsage {
-	return streamUsage{prompt: u.prompt, completion: u.completion, cacheRead: u.cacheRead, cacheCreation: u.cacheCreation}
-}
+func (u *usageSniffer) usage() streamUsage { return u.streamUsage }
 func (u *usageSniffer) drainCarry() {
 	if len(u.carry) > 0 {
 		u.scan(u.carry)

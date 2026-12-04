@@ -55,11 +55,11 @@ func run(args []string, logger *log.Logger) error {
 	case "doctor":
 		return cmdDoctor(*cfgPath, logger)
 	case "start":
-		return cmdStart(*cfgPath, *autostart, logger)
+		return cmdManage("start", *cfgPath, *autostart, logger)
 	case "stop":
-		return cmdStop(*cfgPath, *autostart, logger)
+		return cmdManage("stop", *cfgPath, *autostart, logger)
 	case "restart":
-		return cmdRestart(*cfgPath, logger)
+		return cmdManage("restart", *cfgPath, false, logger)
 	case "list":
 		return cmdList(*cfgPath, *url, *asJSON, logger)
 	case "logs":

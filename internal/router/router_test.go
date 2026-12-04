@@ -16,20 +16,11 @@ func pin(name, base string, models ...string) ProviderInput {
 	return ProviderInput{Name: name, Kind: "openai", BaseURL: base, APIKeyEnv: "K", Models: models}
 }
 func mkTiers() []TierInput {
-	return []TierInput{
-		{Name: "subscription", Providers: []ProviderInput{pin("a", "https://a", "m1")}},
-		{Name: "cheap", Providers: []ProviderInput{pin("b", "https://b", "m2"), pin("c", "https://c", "m3")}},
-		{Name: "free", Providers: []ProviderInput{pin("d", "https://d", "m4")}},
-	}
+	return []TierInput{{Name: "subscription", Providers: []ProviderInput{pin("a", "https://a", "m1")}}, {Name: "cheap", Providers: []ProviderInput{pin("b", "https://b", "m2"), pin("c", "https://c", "m3")}}, {Name: "free", Providers: []ProviderInput{pin("d", "https://d", "m4")}}}
 }
 func mkModelTiers() []TierInput {
-	return []TierInput{
-		{Name: "subscription", Providers: []ProviderInput{
-			pin("opencode-go", "https://go", "deepseek-v4-flash", "hy3"),
-			pin("opencode-zen", "https://zen", "deepseek-v4-flash", "deepseek-v4-flash-free", "hy3", "hy3-free"),
-		}},
-		{Name: "openrouter", Providers: []ProviderInput{pin("openrouter", "https://or", "deepseek/deepseek-v4-flash:free")}},
-	}
+	sub := []ProviderInput{pin("opencode-go", "https://go", "deepseek-v4-flash", "hy3"), pin("opencode-zen", "https://zen", "deepseek-v4-flash", "deepseek-v4-flash-free", "hy3", "hy3-free")}
+	return []TierInput{{Name: "subscription", Providers: sub}, {Name: "openrouter", Providers: []ProviderInput{pin("openrouter", "https://or", "deepseek/deepseek-v4-flash:free")}}}
 }
 func checkCands(t *testing.T, cs []Candidate, want ...string) {
 	var got []string
@@ -39,9 +30,6 @@ func checkCands(t *testing.T, cs []Candidate, want ...string) {
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("candidates = %v, want %v", got, want)
 	}
-}
-func TestTierOrder(t *testing.T) {
-	checkCands(t, New(mkTiers(), DefaultCooldownPolicy()).Candidates("m2"), "b/m2")
 }
 func TestCooldownAndBackoff(t *testing.T) {
 	now := time.Unix(1700000000, 0)
@@ -140,16 +128,10 @@ func TestClasses(t *testing.T) {
 			t.Errorf("ClassifyStatusBody(%d, %q) = %v, want %v", c.status, c.body, got, c.want)
 		}
 	}
-	for _, c := range []struct {
-		class ErrClass
-		want  bool
-	}{
-		{ErrNetwork, true}, {ErrTimeout, true}, {ErrRateLimit, true}, {ErrAuth, true},
-		{ErrServer, true}, {ErrCredits, true}, {ErrOverloaded, true},
-		{ErrClient, false}, {ErrStream, false}, {ErrConfig, false},
-	} {
-		if IsRetryableClass(c.class) != c.want {
-			t.Errorf("IsRetryableClass(%v) != %v", c.class, c.want)
+	retryable := map[ErrClass]bool{ErrNetwork: true, ErrTimeout: true, ErrRateLimit: true, ErrAuth: true, ErrServer: true, ErrCredits: true, ErrOverloaded: true, ErrClient: false, ErrStream: false, ErrConfig: false}
+	for class, want := range retryable {
+		if IsRetryableClass(class) != want {
+			t.Errorf("IsRetryableClass(%v) != %v", class, want)
 		}
 	}
 	if ErrConfig.String() != "config" {
@@ -157,6 +139,7 @@ func TestClasses(t *testing.T) {
 	}
 }
 func TestCandidates(t *testing.T) {
+	checkCands(t, New(mkTiers(), DefaultCooldownPolicy()).Candidates("m2"), "b/m2")
 	r := New(mkModelTiers(), DefaultCooldownPolicy())
 	cs := r.Candidates("deepseek-v4-flash")
 	checkCands(t, cs, "opencode-go/deepseek-v4-flash", "opencode-zen/deepseek-v4-flash-free", "openrouter/deepseek/deepseek-v4-flash:free")
@@ -189,10 +172,7 @@ func TestCandidates(t *testing.T) {
 	listed := r.Candidates("deepseek-v4-flash")[0].Provider
 	r.ReportFailure(listed, ErrRateLimit)
 	checkCands(t, r.Candidates("future-model-x"), "opencode-zen/future-model-x", "openrouter/future-model-x")
-	strict := New([]TierInput{
-		{Name: "primary", Providers: []ProviderInput{pin("commandcode", "https://cc", "deepseek/deepseek-v4.1-flash")}},
-		{Name: "spare", Providers: []ProviderInput{pin("openrouter", "https://or", "openai/gpt-4o-mini")}},
-	}, DefaultCooldownPolicy())
+	strict := New([]TierInput{{Name: "primary", Providers: []ProviderInput{pin("commandcode", "https://cc", "deepseek/deepseek-v4.1-flash")}}, {Name: "spare", Providers: []ProviderInput{pin("openrouter", "https://or", "openai/gpt-4o-mini")}}}, DefaultCooldownPolicy())
 	strict.SetForwardUnknown(true)
 	cc := strict.Candidates("deepseek/deepseek-v4.1-flash")[0].Provider
 	strict.ReportFailure(cc, ErrRateLimit)

@@ -30,20 +30,9 @@ func New(cfg Config) *RTK { return &RTK{cfg: cfg} }
 func (r *RTK) Reconfigure(cfg config.Config) {
 	r.Update(Config{Enabled: cfg.RTK.Enabled, MinBytes: cfg.RTK.MinBytes, MaxBytes: cfg.RTK.MaxBytes, Level: cfg.RTK.Level, ScanBytes: cfg.RTK.ScanBytes, BudgetMS: cfg.RTK.BudgetMS})
 }
-func (r *RTK) Update(cfg Config) {
-	r.mu.Lock()
-	r.cfg = cfg
-	r.mu.Unlock()
-}
-func (r *RTK) Enabled() bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.cfg.Enabled
-}
-func (r *RTK) Apply(in []byte) ([]byte, bool) {
-	out, changed, _, _ := r.ApplyBody(in)
-	return out, changed
-}
+func (r *RTK) Update(cfg Config)              { r.mu.Lock(); r.cfg = cfg; r.mu.Unlock() }
+func (r *RTK) Enabled() bool                  { r.mu.RLock(); defer r.mu.RUnlock(); return r.cfg.Enabled }
+func (r *RTK) Apply(in []byte) ([]byte, bool) { o, c, _, _ := r.ApplyBody(in); return o, c }
 func (r *RTK) deadline(cfg Config) time.Time {
 	if cfg.BudgetMS <= 0 {
 		return time.Time{}
@@ -91,9 +80,7 @@ func headTail(text string, head, tail int) string {
 	return h + "\n… [" + strconv.Itoa(ts-len(h)) + " bytes omitted]\n" + text[ts:]
 }
 func hasGitDiff(text string) bool {
-	if len(text) > 1024 {
-		text = text[:1024]
-	}
+	text = text[:min(len(text), 1024)]
 	return strings.HasPrefix(text, "diff --git ") || strings.Contains(text, "\ndiff --git ")
 }
 func gitDiff(text string) string {

@@ -58,18 +58,10 @@ func newHTTPClient(headerTimeout time.Duration) *http.Client {
 	if headerTimeout <= 0 {
 		headerTimeout = 45 * time.Second
 	}
-	return &http.Client{Transport: &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		TLSHandshakeTimeout:   5 * time.Second,
-		ResponseHeaderTimeout: headerTimeout,
-		MaxIdleConns:          64,
-		MaxIdleConnsPerHost:   8,
-		MaxConnsPerHost:       64,
-		IdleConnTimeout:       30 * time.Second,
-		DisableCompression:    true,
-		ForceAttemptHTTP2:     true,
-	}}
+	return &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext, TLSHandshakeTimeout: 5 * time.Second,
+		ResponseHeaderTimeout: headerTimeout, MaxIdleConns: 64, MaxIdleConnsPerHost: 8, MaxConnsPerHost: 64, IdleConnTimeout: 30 * time.Second,
+		DisableCompression: true, ForceAttemptHTTP2: true}}
 }
 func headerTimeoutOf(st *config.Store) time.Duration {
 	if st == nil {
@@ -84,10 +76,8 @@ func (h *Handlers) CloseIdleUpstream() {
 	h.HTTPClient.CloseIdleConnections()
 }
 func NewHandlers(st *config.Store, rtr *router.Router, cch *cache.Cache, tk *rtk.RTK, logger *log.Logger, use *usage.Store) *Handlers {
-	h := &Handlers{
-		Cfg: st, Router: rtr, Cache: cch, RTK: tk, Logger: logger, Start: time.Now(),
-		HTTPClient: newHTTPClient(headerTimeoutOf(st)), Usage: use, Metrics: metrics.New(), Keys: keystore.New(),
-	}
+	h := &Handlers{Cfg: st, Router: rtr, Cache: cch, RTK: tk, Logger: logger, Start: time.Now(),
+		HTTPClient: newHTTPClient(headerTimeoutOf(st)), Usage: use, Metrics: metrics.New(), Keys: keystore.New()}
 	h.pipeline = NewPipeline(h)
 	models := configuredModels(st.Get())
 	h.Metrics.SetReservedModels(models)
@@ -130,10 +120,8 @@ func TiersFromConfig(c config.Config) []router.TierInput {
 	for _, t := range c.Tiers {
 		provs := make([]router.ProviderInput, 0, len(t.Providers))
 		for _, p := range t.Providers {
-			provs = append(provs, router.ProviderInput{
-				Name: p.Name, Kind: string(p.Kind), BaseURL: p.BaseURL,
-				APIKeyEnv: p.APIKeyEnv, Models: p.Models, MaxTokens: p.MaxTokens,
-			})
+			provs = append(provs, router.ProviderInput{Name: p.Name, Kind: string(p.Kind), BaseURL: p.BaseURL,
+				APIKeyEnv: p.APIKeyEnv, Models: p.Models, MaxTokens: p.MaxTokens})
 		}
 		tiers = append(tiers, router.TierInput{Name: t.Name, Providers: provs})
 	}
@@ -189,15 +177,10 @@ func (h *Handlers) Status(w http.ResponseWriter, _ *http.Request) {
 		persistedAt = persisted.UTC().Format(time.RFC3339)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"uptime_seconds": int(time.Since(h.Start).Seconds()), "cache_entries": h.Cache.Len(),
-		"cache_bytes": h.Cache.SizeBytes(), "cache_warm_entries": h.Cache.Len(),
-		"cache_restored_total": restored, "cache_persisted_at": persistedAt,
-		"cache_capture_skipped": h.Metrics.CacheCaptureSkippedByReason(), "rtk_partial": h.Metrics.RTKPartialCount(),
-		"cache_miss_reasons": h.Metrics.CacheMissByReason(), "rtk_enabled": h.RTK.Enabled(),
-		"providers": provs, "cache_hit_ratio": h.Metrics.CacheHitRatio(),
-		"rtk_applied": h.Metrics.RTKAppliedCount(), "rtk_saved_total": h.Metrics.RTKSavedTotal(),
-		"discovery_last_success": h.Router.LastDiscoveryUnix(),
-	})
+		"uptime_seconds": int(time.Since(h.Start).Seconds()), "cache_entries": h.Cache.Len(), "cache_bytes": h.Cache.SizeBytes(), "cache_warm_entries": h.Cache.Len(), "cache_restored_total": restored,
+		"cache_persisted_at": persistedAt, "cache_capture_skipped": h.Metrics.CacheCaptureSkippedByReason(), "rtk_partial": h.Metrics.RTKPartialCount(), "cache_miss_reasons": h.Metrics.CacheMissByReason(),
+		"rtk_enabled": h.RTK.Enabled(), "providers": provs, "cache_hit_ratio": h.Metrics.CacheHitRatio(), "rtk_applied": h.Metrics.RTKAppliedCount(), "rtk_saved_total": h.Metrics.RTKSavedTotal(),
+		"discovery_last_success": h.Router.LastDiscoveryUnix()})
 }
 func (h *Handlers) UsageReport(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"rows": h.Usage.Snapshot()})

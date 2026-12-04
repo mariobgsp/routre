@@ -8,19 +8,15 @@ import (
 
 func TestHTTP(t *testing.T) {
 	g := start(t, opts{providers: []string{"a", "b"}})
-	code, body, _ := g.get(t, "/healthz", nil)
-	want(t, code, 200, body)
+	body := getOK(t, g, "/healthz")
 	if !strings.Contains(string(body), "ok") {
 		t.Fatalf("healthz = %q", body)
 	}
-	code, body, _ = g.get(t, "/v1/models", nil)
-	want(t, code, 200, body)
+	body = getOK(t, g, "/v1/models")
 	var models struct {
 		Data []struct{ ID string } `json:"data"`
 	}
-	if err := json.Unmarshal(body, &models); err != nil {
-		t.Fatalf("models: %v (%s)", err, body)
-	}
+	must(t, json.Unmarshal(body, &models))
 	seen := map[string]bool{}
 	for _, m := range models.Data {
 		seen[m.ID] = true
@@ -70,26 +66,22 @@ func TestHTTP(t *testing.T) {
 	if !strings.Contains(string(body), `"attempts"`) || hdr.Get("Retry-After") == "" {
 		t.Fatalf("all-down body/header incomplete: retry=%q body=%s", hdr.Get("Retry-After"), body)
 	}
-	code, body, _ = g.get(t, "/v1/status", nil)
-	want(t, code, 200, body)
-	status := decode(t, body)
+	status := decode(t, getOK(t, g, "/v1/status"))
 	provs, _ := status["providers"].([]any)
 	if len(provs) != 2 || status["uptime_seconds"] == nil {
-		t.Fatalf("status shape = %s", body)
+		t.Fatalf("status shape = %v", status)
 	}
 	pa, _ := provs[0].(map[string]any)
 	if pa["name"] != "a" || pa["tier"] != "e2e" || pa["kind"] != "openai" {
 		t.Fatalf("status provider shape = %v", pa)
 	}
-	code, body, _ = g.get(t, "/metrics", nil)
-	want(t, code, 200, body)
+	body = getOK(t, g, "/metrics")
 	for _, key := range []string{"routre_requests_total", "routre_uptime_seconds", "routre_cache_misses_total"} {
 		if !strings.Contains(string(body), key) {
 			t.Errorf("/metrics missing %q", key)
 		}
 	}
-	code, body, _ = g.get(t, "/v1/usage", nil)
-	want(t, code, 200, body)
+	body = getOK(t, g, "/v1/usage")
 	if rows, _ := decode(t, body)["rows"].([]any); len(rows) == 0 {
 		t.Fatalf("usage ledger empty: %s", body)
 	}
@@ -98,13 +90,11 @@ func TestHTTP(t *testing.T) {
 	if decode(t, body)["error"] == nil {
 		t.Fatalf("404 has no error envelope: %s", body)
 	}
-	code, body, _ = g.get(t, "/ui", nil)
-	want(t, code, 200, body)
+	body = getOK(t, g, "/ui")
 	if !strings.Contains(string(body), "<html") {
 		t.Fatalf("/ui is not HTML")
 	}
-	code, body, _ = g.get(t, "/ui/api/config", nil)
-	want(t, code, 200, body)
+	body = getOK(t, g, "/ui/api/config")
 	if decode(t, body)["tiers"] == nil {
 		t.Fatalf("/ui/api/config missing tiers: %s", body)
 	}
@@ -115,10 +105,7 @@ func TestHTTP(t *testing.T) {
 }
 func TestAnthropicMessages(t *testing.T) {
 	g := start(t, opts{providers: []string{"a"}, kind: "anthropic"})
-	body := map[string]any{
-		"model": "m", "max_tokens": 32, "stream": true,
-		"messages": []any{map[string]any{"role": "user", "content": "hello"}},
-	}
+	body := map[string]any{"model": "m", "max_tokens": 32, "stream": true, "messages": []any{map[string]any{"role": "user", "content": "hello"}}}
 	code, out, _ := g.post(t, "/v1/messages", body, map[string]string{"Accept": "text/event-stream"})
 	want(t, code, 200, out)
 	for _, frame := range []string{"message_start", "content_block_delta", "message_stop"} {
@@ -131,16 +118,12 @@ func TestAuth(t *testing.T) {
 	g := start(t, opts{providers: []string{"a"}, auth: true})
 	code, _, _ := g.post(t, "/v1/chat/completions", chat(false, "no-key"), nil)
 	want(t, code, 401, nil)
-	code, body, _ := g.post(t, "/v1/chat/completions", chat(false, "key"),
-		map[string]string{"X-Routre-Key": "e2e-secret"})
-	want(t, code, 200, body)
+	code, _, _ = g.post(t, "/v1/chat/completions", chat(false, "key"), map[string]string{"X-Routre-Key": "e2e-secret"})
+	want(t, code, 200, nil)
 	for _, path := range []string{"/healthz", "/metrics", "/ui"} {
-		code, body, _ = g.get(t, path, nil)
-		want(t, code, 200, body)
+		getOK(t, g, path)
 	}
-	code, body, _ = g.get(t, "/ui/api/config", nil)
-	want(t, code, 200, body)
-	decode(t, body)
+	decode(t, getOK(t, g, "/ui/api/config"))
 }
 func TestCLI(t *testing.T) {
 	g := start(t, opts{providers: []string{"a", "b"}})
@@ -168,9 +151,7 @@ func TestCLI(t *testing.T) {
 		Ledger []any          `json:"ledger"`
 		Totals map[string]any `json:"totals"`
 	}
-	if err := json.Unmarshal([]byte(out), &doc); err != nil {
-		t.Fatalf("list -json: %v\n%s", err, out)
-	}
+	must(t, json.Unmarshal([]byte(out), &doc))
 	if !doc.Source.Live || len(doc.Providers) != 2 || len(doc.Ledger) == 0 || doc.Totals == nil {
 		t.Fatalf("list -json shape/state = %+v", doc)
 	}

@@ -38,9 +38,8 @@ type Metrics struct {
 const maxModelLabels = 512
 
 func New() *Metrics {
-	return &Metrics{start: time.Now(), req: map[string]int64{}, fail: map[string]int64{}, cacheMBy: map[string]int64{},
-		cacheCapSkip: map[string]int64{}, cacheCrBy: map[string]int64{}, cacheSvBy: map[string]int64{},
-		models: map[string]struct{}{}, reservedModels: map[string]struct{}{}}
+	return &Metrics{start: time.Now(), req: map[string]int64{}, fail: map[string]int64{}, cacheMBy: map[string]int64{}, cacheCapSkip: map[string]int64{},
+		cacheCrBy: map[string]int64{}, cacheSvBy: map[string]int64{}, models: map[string]struct{}{}, reservedModels: map[string]struct{}{}}
 }
 func (m *Metrics) SetReservedModels(models []string) {
 	m.mu.Lock()
@@ -64,11 +63,7 @@ func (m *Metrics) modelLabelLocked(model string) string {
 	if _, ok := m.models[model]; ok {
 		return model
 	}
-	if _, reserved := m.reservedModels[model]; reserved {
-		m.models[model] = struct{}{}
-		return model
-	}
-	if len(m.models) >= maxModelLabels {
+	if _, reserved := m.reservedModels[model]; !reserved && len(m.models) >= maxModelLabels {
 		return "_other"
 	}
 	m.models[model] = struct{}{}
@@ -109,9 +104,8 @@ func (m *Metrics) RTKApplied()      { m.mu.Lock(); m.rtkApplied++; m.mu.Unlock()
 func (m *Metrics) CacheRead(provider string, n int64) {
 	m.mu.Lock()
 	m.cacheRd += n
-	savings := n * 9 / 10
-	m.cacheSv += savings
-	m.cacheSvBy[provider] += savings
+	m.cacheSv += n * 9 / 10
+	m.cacheSvBy[provider] += n * 9 / 10
 	m.mu.Unlock()
 }
 func (m *Metrics) CacheCreation(provider string, n int64) {
@@ -189,8 +183,7 @@ type Counters struct {
 func (m *Metrics) SnapshotCounters() Counters {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return Counters{m.cacheH, m.cacheM, copyMap(m.cacheMBy), copyMap(m.cacheCapSkip),
-		m.rtkSave, m.rtkApplied, m.rtkPartial, m.cacheRd, m.cacheCr, m.cacheSv}
+	return Counters{m.cacheH, m.cacheM, copyMap(m.cacheMBy), copyMap(m.cacheCapSkip), m.rtkSave, m.rtkApplied, m.rtkPartial, m.cacheRd, m.cacheCr, m.cacheSv}
 }
 func (m *Metrics) RestoreCounters(c Counters) {
 	m.mu.Lock()
@@ -218,11 +211,10 @@ func SaveCounters(m *Metrics, path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return os.Rename(path+".tmp", path)
 }
 func LoadCounters(path string) (Counters, error) {
 	data, err := os.ReadFile(path)
@@ -230,10 +222,8 @@ func LoadCounters(path string) (Counters, error) {
 		return Counters{}, err
 	}
 	var c Counters
-	if err := json.Unmarshal(data, &c); err != nil {
-		return Counters{}, err
-	}
-	return c, nil
+	err = json.Unmarshal(data, &c)
+	return c, err
 }
 func copyMap(in map[string]int64) map[string]int64 {
 	if len(in) == 0 {

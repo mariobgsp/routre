@@ -85,12 +85,10 @@ func (r *RTK) ApplyBody(in []byte) (out []byte, changed bool, saved int, partial
 			}
 			switch f.typ {
 			case "tool_result":
-				if f.hasContent {
-					if in[f.cs] == '"' {
-						compress(f.cs, f.ce)
-					} else if in[f.cs] == '[' {
-						return blocks(f.cs, f.ce, true)
-					}
+				if f.hasContent && in[f.cs] == '"' {
+					compress(f.cs, f.ce)
+				} else if f.hasContent && in[f.cs] == '[' {
+					return blocks(f.cs, f.ce, true)
 				}
 			case "text", "input_text", "output_text":
 				if toolOnly && f.hasText && in[f.ts] == '"' {
@@ -107,14 +105,10 @@ func (r *RTK) ApplyBody(in []byte) (out []byte, changed bool, saved int, partial
 			bad = true
 			return false
 		}
-		if !f.hasContent {
-			return true
+		if f.hasContent && in[f.cs] == '"' && (toolish || f.role == "tool") {
+			compress(f.cs, f.ce)
 		}
-		if in[f.cs] == '"' {
-			if toolish || f.role == "tool" {
-				compress(f.cs, f.ce)
-			}
-		} else if in[f.cs] == '[' {
+		if f.hasContent && in[f.cs] == '[' {
 			return blocks(f.cs, f.ce, toolish || f.role == "tool")
 		}
 		return true

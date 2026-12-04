@@ -34,14 +34,11 @@ func TestSetGetAndRefresh(t *testing.T) {
 	if _, changed := s.Refresh(filepath.Join(t.TempDir(), "missing.env"), "K"); changed {
 		t.Fatal("missing env file must not report a change")
 	}
-}
-func TestRefreshDoesNotMutateEnv(t *testing.T) {
-	envPath := filepath.Join(t.TempDir(), "routre.env")
+	envPath = filepath.Join(t.TempDir(), "routre.env")
 	if err := os.WriteFile(envPath, []byte("MUTATE_KEY=fileval\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("MUTATE_KEY", "shellval")
-	s := New()
 	s.Set("MUTATE_KEY", "shellval")
 	s.Refresh(envPath, "MUTATE_KEY")
 	if got := os.Getenv("MUTATE_KEY"); got != "shellval" {

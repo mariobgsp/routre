@@ -52,10 +52,7 @@ func markTextBlock(blocks []any, first bool) bool {
 			idx = len(blocks) - 1 - i
 		}
 		bm, ok := blocks[idx].(map[string]any)
-		if !ok {
-			continue
-		}
-		if t, _ := bm["type"].(string); t != "text" {
+		if t, _ := bm["type"].(string); !ok || t != "text" {
 			continue
 		}
 		if _, already := bm["cache_control"]; already {

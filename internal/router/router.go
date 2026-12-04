@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,13 +65,11 @@ func (r *Router) ReportFailureWithBackoff(p *ProviderState, class ErrClass, retr
 func (r *Router) reportFailure(p *ProviderState, class ErrClass, retryAfter time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if class == ErrStream || class == ErrCredits {
+	switch class {
+	case ErrStream, ErrCredits:
 		return
-	}
-	if class == ErrOverloaded || class == ErrTimeout {
-		retryAfter = min(retryAfter, 30*time.Second)
-		retryAfter = max(retryAfter, r.policy.Base)
-		p.until, p.failures = r.now().Add(retryAfter), 0
+	case ErrOverloaded, ErrTimeout:
+		p.until, p.failures = r.now().Add(max(min(retryAfter, 30*time.Second), r.policy.Base)), 0
 		return
 	}
 	if p.failures < r.policy.MaxHits {
@@ -80,8 +79,7 @@ func (r *Router) reportFailure(p *ProviderState, class ErrClass, retryAfter time
 	for i := 1; i < p.failures && d < r.policy.Max; i++ {
 		d *= 2
 	}
-	d = min(max(d, retryAfter), r.policy.Max)
-	p.until = r.now().Add(d)
+	p.until = r.now().Add(min(max(d, retryAfter), r.policy.Max))
 }
 func (r *Router) CooldownRemaining(p *ProviderState) time.Duration {
 	r.mu.RLock()
@@ -103,11 +101,8 @@ func (r *Router) Status() []Status {
 	now := r.now()
 	out := make([]Status, len(r.provs))
 	for i, p := range r.provs {
-		out[i] = Status{
-			Provider: p.Provider.Name, Tier: p.Provider.Tier, Kind: p.Provider.Kind,
-			TierIndex: p.Provider.TierIndex, Models: append([]string(nil), p.Provider.Models...),
-			Failures: p.failures, CooldownRemaining: max(p.until.Sub(now), 0),
-		}
+		out[i] = Status{Provider: p.Provider.Name, Tier: p.Provider.Tier, Kind: p.Provider.Kind, TierIndex: p.Provider.TierIndex,
+			Models: append([]string(nil), p.Provider.Models...), Failures: p.failures, CooldownRemaining: max(p.until.Sub(now), 0)}
 	}
 	return out
 }
@@ -136,22 +131,9 @@ func (r *Router) Reset(tiers []TierInput, policy CooldownPolicy) {
 	}
 	r.policy = policy
 }
-func (r *Router) Policy() CooldownPolicy {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.policy
-}
-func (r *Router) Len() int {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return len(r.provs)
-}
-func (r *Router) SetForwardUnknown(v bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.forwardUnknown = v
-}
-func SetDebug(bool, any) {}
+func (r *Router) Policy() CooldownPolicy   { r.mu.RLock(); defer r.mu.RUnlock(); return r.policy }
+func (r *Router) Len() int                 { r.mu.RLock(); defer r.mu.RUnlock(); return len(r.provs) }
+func (r *Router) SetForwardUnknown(v bool) { r.mu.Lock(); r.forwardUnknown = v; r.mu.Unlock() }
 
 var errMidStream = errors.New("stream aborted after first byte")
 
@@ -187,16 +169,14 @@ func DefaultCooldownPolicy() CooldownPolicy {
 	return CooldownPolicy{Base: 2 * time.Second, Max: 5 * time.Minute, MaxHits: 30}
 }
 func Classify(err error) ErrClass {
-	if err == nil {
+	switch {
+	case err == nil:
 		return ErrClient
-	}
-	if errors.Is(err, errMidStream) {
+	case errors.Is(err, errMidStream):
 		return ErrStream
-	}
-	if errors.Is(err, ErrMissingProviderKey) {
+	case errors.Is(err, ErrMissingProviderKey):
 		return ErrConfig
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	case errors.Is(err, context.DeadlineExceeded):
 		return ErrTimeout
 	}
 	var nerr interface{ Timeout() bool }
@@ -210,14 +190,15 @@ func Classify(err error) ErrClass {
 }
 func ClassifyStatusBody(status int, body []byte) ErrClass {
 	c := ErrClient
-	switch {
-	case status == 401 || status == 403:
+	switch status {
+	case 401, 403:
 		c = ErrAuth
-	case status == 402:
+	case 402:
 		c = ErrCredits
-	case status == 429:
+	case 429:
 		c = ErrRateLimit
-	case status >= 500:
+	}
+	if status >= 500 {
 		c = ErrServer
 	}
 	if (c == ErrAuth || c == ErrCredits) && containsAny(body, modelUnknownPhrases) {
@@ -232,16 +213,8 @@ func ClassifyStatusBody(status int, body []byte) ErrClass {
 	return c
 }
 func containsAny(body []byte, phrases []string) bool {
-	if len(body) > 4096 {
-		body = body[:4096]
-	}
-	low := strings.ToLower(string(body))
-	for _, p := range phrases {
-		if strings.Contains(low, p) {
-			return true
-		}
-	}
-	return false
+	low := strings.ToLower(string(body[:min(len(body), 4096)]))
+	return slices.ContainsFunc(phrases, func(p string) bool { return strings.Contains(low, p) })
 }
 
 var modelUnknownPhrases = []string{
@@ -257,9 +230,5 @@ var overloadPhrases = []string{
 }
 
 func IsRetryableClass(c ErrClass) bool {
-	switch c {
-	case ErrNetwork, ErrTimeout, ErrRateLimit, ErrAuth, ErrServer, ErrCredits, ErrOverloaded:
-		return true
-	}
-	return false
+	return slices.Contains([]ErrClass{ErrNetwork, ErrTimeout, ErrRateLimit, ErrAuth, ErrServer, ErrCredits, ErrOverloaded}, c)
 }

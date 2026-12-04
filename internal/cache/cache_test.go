@@ -16,7 +16,7 @@ func expire(c *Cache, key string) {
 	c.m[key].Value.(*item).exp = time.Now().Add(-time.Second)
 	c.mu.Unlock()
 }
-func TestGetPutAndMissReasons(t *testing.T) {
+func TestGetPutMissReasonsAndKey(t *testing.T) {
 	c := newTest(t, 8, 3600)
 	if _, ok, r := c.GetWithReason("k"); ok || r != MissAbsent {
 		t.Fatalf("absent: ok=%v reason=%q", ok, r)
@@ -28,6 +28,13 @@ func TestGetPutAndMissReasons(t *testing.T) {
 	expire(c, "k")
 	if _, ok, r := c.GetWithReason("k"); ok || r != MissExpired || c.Len() != 0 {
 		t.Fatalf("expired: ok=%v reason=%q len=%d", ok, r, c.Len())
+	}
+	if Key([]byte("x")) != Key([]byte("x")) || Key([]byte("x")) == Key([]byte("y")) {
+		t.Fatal("key must be deterministic and distinct")
+	}
+	cfg := FromConfig(config.CacheConfig{Enabled: true, MaxEntries: 9, TTLSeconds: 10, MaxBytes: 11, SlidingTTL: true})
+	if !cfg.Enabled || cfg.MaxEntries != 9 || cfg.TTLSeconds != 10 || cfg.MaxBytes != 11 || !cfg.SlidingTTL {
+		t.Fatalf("FromConfig = %+v", cfg)
 	}
 }
 func TestLRUAndByteCap(t *testing.T) {
@@ -48,15 +55,6 @@ func TestLRUAndByteCap(t *testing.T) {
 	bc.Put("b", Entry{Body: []byte("bbbbb")})
 	if _, ok := bc.Get("a"); ok || bc.SizeBytes() != 5 || bc.Len() != 1 {
 		t.Fatalf("byte cap: a=%v size=%d len=%d", ok, bc.SizeBytes(), bc.Len())
-	}
-}
-func TestKeyAndConfig(t *testing.T) {
-	if Key([]byte("x")) != Key([]byte("x")) || Key([]byte("x")) == Key([]byte("y")) {
-		t.Fatal("key must be deterministic and distinct")
-	}
-	cfg := FromConfig(config.CacheConfig{Enabled: true, MaxEntries: 9, TTLSeconds: 10, MaxBytes: 11, SlidingTTL: true})
-	if !cfg.Enabled || cfg.MaxEntries != 9 || cfg.TTLSeconds != 10 || cfg.MaxBytes != 11 || !cfg.SlidingTTL {
-		t.Fatalf("FromConfig = %+v", cfg)
 	}
 }
 func TestPersistence(t *testing.T) {

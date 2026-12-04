@@ -156,14 +156,11 @@ func Unescape(raw []byte, dst []byte) []byte {
 				i += 4
 				if r >= 0xD800 && r <= 0xDBFF && i+6 < len(raw) && raw[i+1] == '\\' && raw[i+2] == 'u' {
 					if r2, ok2 := hex4(raw, i+3); ok2 && r2 >= 0xDC00 && r2 <= 0xDFFF {
-						dst = utf8.AppendRune(dst, utf16.DecodeRune(r, r2))
+						r = utf16.DecodeRune(r, r2)
 						i += 6
-					} else {
-						dst = utf8.AppendRune(dst, r)
 					}
-				} else {
-					dst = utf8.AppendRune(dst, r)
 				}
+				dst = utf8.AppendRune(dst, r)
 			}
 		} else if c := unesc[raw[i]]; c != 0 {
 			dst = append(dst, c)

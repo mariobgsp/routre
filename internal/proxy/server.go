@@ -28,15 +28,13 @@ type Server struct {
 func New(h *Handlers, logger *log.Logger) *Server { return &Server{handlers: h, logger: logger} }
 func (s *Server) SetProcessToken(tok string)      { s.processToken = tok }
 func (s *Server) Listen(addr string) (net.Listener, error) {
-	if os.Getenv("LISTEN_PID") != "" || os.Getenv("LISTEN_FDS") != "" {
-		if pid := os.Getenv("LISTEN_PID"); pid == fmt.Sprintf("%d", os.Getpid()) && os.Getenv("LISTEN_FDS") == "1" {
-			if f := os.NewFile(3, "systemd-socket"); f != nil {
-				ln, err := net.FileListener(f)
-				_ = f.Close()
-				if err == nil {
-					s.logger.Printf("adopted systemd-activated listener on %s", ln.Addr())
-					return ln, nil
-				}
+	if pid := os.Getenv("LISTEN_PID"); pid == fmt.Sprintf("%d", os.Getpid()) && os.Getenv("LISTEN_FDS") == "1" {
+		if f := os.NewFile(3, "systemd-socket"); f != nil {
+			ln, err := net.FileListener(f)
+			_ = f.Close()
+			if err == nil {
+				s.logger.Printf("adopted systemd-activated listener on %s", ln.Addr())
+				return ln, nil
 			}
 		}
 	}

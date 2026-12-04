@@ -68,15 +68,6 @@ var (
 	}
 )
 
-func cmdStart(cfgPath string, autostart bool, logger *log.Logger) error {
-	return cmdManage("start", cfgPath, autostart, logger)
-}
-func cmdStop(cfgPath string, autostart bool, logger *log.Logger) error {
-	return cmdManage("stop", cfgPath, autostart, logger)
-}
-func cmdRestart(cfgPath string, logger *log.Logger) error {
-	return cmdManage("restart", cfgPath, false, logger)
-}
 func cmdManage(action, cfgPath string, autostart bool, logger *log.Logger) error {
 	handled, err := manage(runtime.GOOS, action, autostart, logger)
 	if err != nil || handled {
@@ -103,14 +94,11 @@ func manage(goos, action string, autostart bool, logger *log.Logger) (bool, erro
 	}
 	switch detectManager(goos) {
 	case "systemd":
-		scope := systemdKnownScope()
-		if action == "stop" {
-			scope = activeSystemdScope()
+		scope := systemdScope(action == "stop")
+		if scope == "" && action == "stop" {
+			logger.Printf("unit %s installed but not active — falling back to port scan", systemdUnit)
 		}
 		if scope == "" {
-			if action == "stop" {
-				logger.Printf("unit %s installed but not active — falling back to port scan", systemdUnit)
-			}
 			return false, nil
 		}
 		sctl := func(args ...string) *exec.Cmd { return systemctlCmd(scope, args...) }
@@ -119,17 +107,12 @@ func manage(goos, action string, autostart bool, logger *log.Logger) (bool, erro
 		}
 		logger.Printf("%s %s (%s scope)", past, systemdUnit, scope)
 		if action == "stop" {
-			if out, err := runCommand(sctl("is-active", systemdSocket)); err == nil && strings.TrimSpace(out) == "active" {
-				if err := runQuiet(sctl("stop", systemdSocket)); err == nil {
-					logger.Printf("stopped %s", systemdSocket)
-				}
+			if out, err := runCommand(sctl("is-active", systemdSocket)); err == nil && strings.TrimSpace(out) == "active" && runQuiet(sctl("stop", systemdSocket)) == nil {
+				logger.Printf("stopped %s", systemdSocket)
 			}
 		}
 		if autostart {
-			verb, word := "enable", "enabled"
-			if action == "stop" {
-				verb, word = "disable", "disabled"
-			}
+			verb, word := map[bool]string{true: "disable", false: "enable"}[action == "stop"], map[bool]string{true: "disabled", false: "enabled"}[action == "stop"]
 			if err := runQuiet(sctl(verb, systemdUnit)); err != nil {
 				return false, fmt.Errorf("systemctl %s %s: %v", verb, systemdUnit, err)
 			}
@@ -152,27 +135,21 @@ func manage(goos, action string, autostart bool, logger *log.Logger) (bool, erro
 			return true, nil
 		}
 		if action == "restart" {
-			action = "start"
-			past = "started"
+			action, past = "start", "started"
 		}
 		if action == "stop" && !launchdLoaded() {
 			logger.Printf("launchd job %s installed but not loaded — falling back to port scan", launchdLabel)
 			return false, nil
 		}
-		verb := map[string]string{"start": "load", "stop": "unload"}[action]
-		args := []string{verb, plist}
+		args := []string{map[string]string{"start": "load", "stop": "unload"}[action], plist}
 		if autostart {
-			args = []string{verb, "-w", plist}
+			args = []string{args[0], "-w", plist}
 		}
 		if err := runQuiet(exec.Command("launchctl", args...)); err != nil {
 			return false, fmt.Errorf("launchctl %s: %v", strings.Join(args, " "), err)
 		}
 		if autostart {
-			word := "enabled"
-			if action == "stop" {
-				word = "disabled"
-			}
-			logger.Printf("%s %s, auto-start %s", past, launchdLabel, word)
+			logger.Printf("%s %s, auto-start %s", past, launchdLabel, map[string]string{"start": "enabled", "stop": "disabled"}[action])
 		} else {
 			logger.Printf("%s %s", past, launchdLabel)
 		}
@@ -234,10 +211,10 @@ func waitPort(goos string, port int, up bool) (int, error) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		pid, err := pidOnPort(goos, port)
-		if !up && err != nil {
-			return 0, nil
-		}
 		if err != nil {
+			if !up {
+				return 0, nil
+			}
 			return 0, err
 		}
 		if (pid > 0) == up {
@@ -261,27 +238,19 @@ func systemctlCmd(scope string, args ...string) *exec.Cmd {
 	return exec.Command("systemctl", args...)
 }
 func systemdScope(active bool) string {
-	verb := "list-unit-files"
-	if active {
-		verb = "is-active"
-	}
+	verb := map[bool]string{true: "is-active", false: "list-unit-files"}[active]
 	for _, scope := range []string{"system", "user"} {
 		out, err := runCommand(systemctlCmd(scope, verb, systemdUnit))
-		if err != nil {
-			continue
-		}
-		if active && strings.TrimSpace(out) == "active" || !active && strings.Contains(out, systemdUnit) {
+		if err == nil && (active && strings.TrimSpace(out) == "active" || !active && strings.Contains(out, systemdUnit)) {
 			return scope
 		}
 	}
 	return ""
 }
-func systemdKnownScope() string  { return systemdScope(false) }
-func activeSystemdScope() string { return systemdScope(true) }
 func detectManager(goos string) string {
 	switch goos {
 	case "linux":
-		if haveExec("systemctl") && systemdKnownScope() != "" {
+		if haveExec("systemctl") && systemdScope(false) != "" {
 			return "systemd"
 		}
 	case "darwin":
@@ -306,11 +275,9 @@ func findLaunchdPlist() string {
 	return ""
 }
 func pidOnPort(goos string, port int) (int, error) {
-	var cmd *exec.Cmd
+	cmd := exec.Command("pgrep", "-f", "routre serve")
 	if haveExec("lsof") {
 		cmd = exec.Command("lsof", "-ti", "tcp:"+strconv.Itoa(port))
-	} else {
-		cmd = exec.Command("pgrep", "-f", "routre serve")
 	}
 	out, err := runCommand(cmd)
 	if err != nil {
@@ -320,10 +287,7 @@ func pidOnPort(goos string, port int) (int, error) {
 	if len(fields) == 0 {
 		return 0, nil
 	}
-	pid, err := strconv.Atoi(fields[0])
-	if err != nil {
-		return 0, nil
-	}
+	pid, _ := strconv.Atoi(fields[0])
 	return pid, nil
 }
 func listenPort(cfgPath string) int {

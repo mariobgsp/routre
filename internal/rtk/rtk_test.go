@@ -115,9 +115,7 @@ func bigToolBody(n int) []byte {
 	var b strings.Builder
 	b.WriteString("src/internal/pkg/file.go\n")
 	for b.Len() < n {
-		b.WriteString("internal/proxy/very/long/path/component/file_")
-		b.WriteString(strings.Repeat("x", 24))
-		b.WriteString(".go\n")
+		b.WriteString("internal/proxy/very/long/path/component/file_" + strings.Repeat("x", 24) + ".go\n")
 	}
 	body, _ := json.Marshal(map[string]any{"model": "m", "messages": []any{map[string]any{"role": "tool", "content": b.String()}}})
 	return body

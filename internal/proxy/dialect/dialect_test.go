@@ -1,20 +1,16 @@
 package dialect
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"strings"
 	"testing"
 )
 
-func dec(t *testing.T, b []byte) map[string]any {
-	t.Helper()
-	var m map[string]any
-	if err := json.Unmarshal(b, &m); err != nil {
-		t.Fatalf("decode: %v (%s)", err, b)
+func must(t *testing.T, err error) {
+	if err != nil {
+		t.Fatal(err)
 	}
-	return m
 }
 func run(t *testing.T, from, to Format, src string) string {
 	t.Helper()
@@ -32,28 +28,20 @@ func has(t *testing.T, got string, wants ...string) {
 		}
 	}
 }
-func frames(f ...string) string { return strings.Join(f, "\n\n") + "\n\n" }
+func frames(f ...string) string    { return strings.Join(f, "\n\n") + "\n\n" }
+func ev(event, data string) string { return "event: " + event + "\n" + "data: " + data }
 func TestFormats(t *testing.T) {
-	for _, c := range []struct {
-		path, body string
-		want       Format
-	}{
-		{"/v1/messages", `{}`, FormatAnthropic},
-		{"/v1/responses", `{}`, FormatResponses},
-		{"/v1/chat/completions", `{}`, FormatOpenAI},
-		{"/x", `{"max_tokens":1}`, FormatAnthropic},
-		{"/x", `{"max_tokens":1,"stream_options":{}}`, FormatOpenAI},
-	} {
-		if got := DetectFormat(c.path, []byte(c.body)); got != c.want {
-			t.Fatalf("DetectFormat(%s,%s) = %v want %v", c.path, c.body, got, c.want)
+	for path, want := range map[string]Format{"/v1/messages": FormatAnthropic, "/v1/responses": FormatResponses, "/v1/chat/completions": FormatOpenAI} {
+		if got := DetectFormat(path, []byte(`{}`)); got != want {
+			t.Fatalf("DetectFormat(%s) = %v want %v", path, got, want)
 		}
 	}
-	for _, c := range []struct {
-		body string
-		want bool
-	}{{`{"stream":true}`, true}, {`{"stream":false}`, false}, {`{"messages":[{"content":"\"stream\":true"}]}`, false}} {
-		if got := IsStreaming([]byte(c.body)); got != c.want {
-			t.Fatalf("IsStreaming(%s) = %v", c.body, got)
+	if DetectFormat("/x", []byte(`{"max_tokens":1}`)) != FormatAnthropic || DetectFormat("/x", []byte(`{"max_tokens":1,"stream_options":{}}`)) != FormatOpenAI {
+		t.Fatal("body sniffing")
+	}
+	for body, want := range map[string]bool{`{"stream":true}`: true, `{"stream":false}`: false, `{"messages":[{"content":"\"stream\":true"}]}`: false} {
+		if got := IsStreaming([]byte(body)); got != want {
+			t.Fatalf("IsStreaming(%s) = %v", body, got)
 		}
 	}
 	if KindToFormat("gemini") != FormatGemini || KindToFormat("openai") != FormatOpenAI || FormatResponses.String() != "responses" {
@@ -68,9 +56,7 @@ func TestFormats(t *testing.T) {
 }
 func TestOpenAIToAnthropicCacheControl(t *testing.T) {
 	out, err := openAItoAnthropic([]byte(`{"model":"m","max_tokens":1,"system":"sys","messages":[{"role":"user","content":"first"},{"role":"tool","content":"sunny"},{"role":"assistant","content":"reply"},{"role":"user","content":"second"},{"role":"assistant","content":"third"}]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	s := string(out)
 	has(t, s, `"cache_control":{"type":"ephemeral"},"text":"sys"`, `"cache_control":{"type":"ephemeral"},"text":"second"`, `"cache_control":{"type":"ephemeral"},"text":"third"`, `"content":"sunny","type":"tool_result"`, `"max_tokens":4096`)
 	if strings.Count(s, `"cache_control"`) != 3 {
@@ -79,49 +65,35 @@ func TestOpenAIToAnthropicCacheControl(t *testing.T) {
 }
 func TestOpenAIToGemini(t *testing.T) {
 	out, err := OpenAIToGemini([]byte(`{"model":"gemini","max_tokens":128,"temperature":0.5,"messages":[{"role":"system","content":"be brief"},{"role":"user","content":"hi"},{"role":"assistant","content":"","tool_calls":[{"id":"c1","function":{"name":"bash","arguments":"{\"cmd\":\"ls\"}"}}]},{"role":"tool","content":"ok"}],"tools":[{"function":{"name":"bash","description":"run","parameters":{"type":"object"}}}]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	has(t, string(out), `"model":"gemini"`, `"maxOutputTokens":128`, `"temperature":0.5`, `"systemInstruction"`, `"be brief"`, `"role":"model"`, `"functionCall"`, `"functionResponse"`, `"functionDeclarations"`, `"name":"bash"`)
 }
 func TestAnthropicRequests(t *testing.T) {
 	body := []byte(`{"model":"m","max_tokens":10,"system":"sys","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"lookup","input":{"q":"x"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"sunny"}]}],"tools":[{"name":"lookup","description":"d","input_schema":{"type":"object"}}]}`)
 	out, err := anthropicToOpenAI(body)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	has(t, string(out), `"role":"system"`, `[tool_use id=t1 name=lookup input={\"q\":\"x\"}]`, `[tool_result] sunny`)
 	out, err = anthropicToGemini(body)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	has(t, string(out), `"systemInstruction"`, `"functionCall"`, `"functionDeclarations"`, `"name":"lookup"`, `"response":{"output":"sunny"}`)
 }
 func TestResponsesToOpenAI(t *testing.T) {
 	out, err := ResponsesToOpenAI([]byte(`{"model":"m","instructions":"sys","max_output_tokens":12,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]},{"type":"function_call","call_id":"c1","name":"bash","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":"ok"}],"tools":[{"type":"function","name":"bash","description":"run","parameters":{"type":"object"}}],"tool_choice":"auto","parallel_tool_calls":false}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	has(t, string(out), `"role":"system"`, `"content":"hi"`, `"tool_calls"`, `"tool_call_id":"c1"`, `"max_tokens":4096`, `"type":"function"`, `"tool_choice":"auto"`, `"parallel_tool_calls":false`)
 }
 func TestAnthropicResponse(t *testing.T) {
 	out, err := AnthropicToOpenAIResponse([]byte(`{"id":"msg","model":"claude","content":[{"type":"text","text":"hi"},{"type":"tool_use","id":"t1","name":"bash","input":{"cmd":"ls"}}],"stop_reason":"max_tokens","usage":{"input_tokens":10,"output_tokens":5}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	has(t, string(out), `"object":"chat.completion"`, `"finish_reason":"length"`, `"tool_calls"`, `"arguments":"{\"cmd\":\"ls\"}"`, `"prompt_tokens":10`, `"completion_tokens":5`)
 }
 func TestGeminiResponses(t *testing.T) {
 	body := []byte(`{"candidates":[{"content":{"parts":[{"text":"hi"},{"functionCall":{"name":"lookup","args":{"q":"x"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":7}}`)
 	out, err := GeminiToOpenAI(body, "gemini")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	has(t, string(out), `"object":"chat.completion"`, `"finish_reason":"stop"`, `"tool_calls"`, `"id":"call_lookup"`, `"prompt_tokens":10`)
 	out, err = GeminiToAnthropic(body, "gemini")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	has(t, string(out), `"type":"message"`, `"stop_reason":"tool_use"`, `"id":"toolu_lookup"`, `"input":{"q":"x"}`, `"output_tokens":7`)
 	for in, want := range map[string]string{"STOP": "stop", "MAX_TOKENS": "length", "SAFETY": "content_filter", "": "stop"} {
 		if got := GeminiFinishToOpenAI(in); got != want {
@@ -131,20 +103,18 @@ func TestGeminiResponses(t *testing.T) {
 }
 func TestOpenAIToResponses(t *testing.T) {
 	out, err := OpenAIToResponses([]byte(`{"id":"c1","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"hi","tool_calls":[{"id":"t1","function":{"name":"bash","arguments":"{}"}}]},"finish_reason":"length"}],"usage":{"prompt_tokens":9,"completion_tokens":6,"total_tokens":15}}`), "fallback")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	has(t, string(out), `"object":"response"`, `"status":"incomplete"`, `"type":"output_text"`, `"type":"function_call"`, `"call_id":"t1"`, `"input_tokens":9`, `"output_tokens":6`)
 }
 func TestA2OStream(t *testing.T) {
 	got := run(t, FormatOpenAI, FormatAnthropic, frames(
-		`event: message_start`+"\n"+`data: {"type":"message_start","message":{"id":"msg_1","model":"claude","usage":{"input_tokens":3}}}`,
-		`event: content_block_delta`+"\n"+`data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}`,
-		`event: content_block_start`+"\n"+`data: {"type":"content_block_start","content_block":{"type":"tool_use","id":"toolu_x","name":"bash"}}`,
-		`event: content_block_delta`+"\n"+`data: {"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"c\":"}}`,
-		`event: content_block_delta`+"\n"+`data: {"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"\"ls\"}"}}`,
-		`event: message_delta`+"\n"+`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}`,
-		`event: message_stop`+"\n"+`data: {"type":"message_stop"}`,
+		ev("message_start", `{"type":"message_start","message":{"id":"msg_1","model":"claude","usage":{"input_tokens":3}}}`),
+		ev("content_block_delta", `{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}`),
+		ev("content_block_start", `{"type":"content_block_start","content_block":{"type":"tool_use","id":"toolu_x","name":"bash"}}`),
+		ev("content_block_delta", `{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"c\":"}}`),
+		ev("content_block_delta", `{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"\"ls\"}"}}`),
+		ev("message_delta", `{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}`),
+		ev("message_stop", `{"type":"message_stop"}`),
 	))
 	has(t, got, `"role":"assistant"`, `"content":"Hi"`, `"id":"toolu_x"`, `"name":"bash"`, `"arguments":"{\"c\":"`, `"finish_reason":"tool_calls"`, `"completion_tokens":5`, `data: [DONE]`)
 	if strings.Contains(got, "content_block") || strings.Contains(got, "message_start") {
@@ -154,15 +124,15 @@ func TestA2OStream(t *testing.T) {
 func TestA2OFinishAndError(t *testing.T) {
 	for stop, want := range map[string]string{"max_tokens": "length", "end_turn": "stop", "tool_use": "tool_calls"} {
 		got := run(t, FormatOpenAI, FormatAnthropic, frames(
-			`event: message_start`+"\n"+`data: {"type":"message_start","message":{"id":"m","model":"x"}}`,
-			`event: message_delta`+"\n"+`data: {"type":"message_delta","delta":{"stop_reason":"`+stop+`"}}`,
-			`event: message_stop`+"\n"+`data: {"type":"message_stop"}`,
+			ev("message_start", `{"type":"message_start","message":{"id":"m","model":"x"}}`),
+			ev("message_delta", `{"type":"message_delta","delta":{"stop_reason":"`+stop+`"}}`),
+			ev("message_stop", `{"type":"message_stop"}`),
 		))
 		has(t, got, `"finish_reason":"`+want+`"`, `data: [DONE]`)
 	}
 	got := run(t, FormatOpenAI, FormatAnthropic, frames(
-		`event: message_start`+"\n"+`data: {"type":"message_start","message":{"id":"m","model":"x"}}`,
-		`event: error`+"\n"+`data: {"type":"error"}`,
+		ev("message_start", `{"type":"message_start","message":{"id":"m","model":"x"}}`),
+		ev("error", `{"type":"error"}`),
 	))
 	has(t, got, `"finish_reason":"content_filter"`, `data: [DONE]`)
 }
@@ -243,7 +213,7 @@ type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, errors.New("client gone") }
 func TestStreamAbort(t *testing.T) {
-	role := `event: message_start` + "\n" + `data: {"type":"message_start","message":{"id":"m","model":"x"}}` + "\n\n"
+	role := ev("message_start", `{"type":"message_start","message":{"id":"m","model":"x"}}`) + "\n\n"
 	bad := "data: not-json\n\n"
 	readErr := errors.New("upstream")
 	cases := []struct {

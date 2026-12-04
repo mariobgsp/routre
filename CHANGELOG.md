@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   (p99 ~9 ms) — **~200x** better than the original 1474 ms decode-everything
   baseline. RTK itself now runs at ~1.8 ms/MiB (was ~40 ms), and the 90% gate
   still passes at **94.8% aggregate / 93.5% worst payload**.
-- **~55% fewer Go lines.** The tree went from 27,172 to ~11.8k lines by
+- **~59.6% fewer Go lines.** The tree went from 27,172 to 10,977 lines by
   merging pass-through files, unifying `Process`/`Stream` into one pipeline,
   collapsing the dialect translators, removing dead/test-only APIs, and
   replacing duplicated unit tests with four grouped binary e2e flows plus a

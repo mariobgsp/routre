@@ -61,17 +61,15 @@ func (h *Handlers) UIDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	j, _ := json.MarshalIndent(cfg, "", "  ")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if uiTmpl.Execute(w, map[string]any{
-		"Listen": listen, "ConfigPath": h.Cfg.Path(), "EnvPath": config.EnvFilePath(h.Cfg.Path()),
-		"ConfigJSON": string(j),
-	}) != nil {
+	if uiTmpl.Execute(w, map[string]any{"Listen": listen, "ConfigPath": h.Cfg.Path(), "EnvPath": config.EnvFilePath(h.Cfg.Path()), "ConfigJSON": string(j)}) != nil {
 		http.Error(w, "template error", http.StatusInternalServerError)
 	}
 }
 func (h *Handlers) UIConfig(w http.ResponseWriter, r *http.Request) {
-	if uiAllowed(w, r) {
-		writeJSON(w, http.StatusOK, h.Cfg.Get())
+	if !uiAllowed(w, r) {
+		return
 	}
+	writeJSON(w, http.StatusOK, h.Cfg.Get())
 }
 func (h *Handlers) UISave(w http.ResponseWriter, r *http.Request) {
 	if !uiAllowed(w, r) {

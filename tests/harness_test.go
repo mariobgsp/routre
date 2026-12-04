@@ -54,11 +54,7 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 	defer b.mu.Unlock()
 	return b.Buffer.Write(p)
 }
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.Buffer.String()
-}
+func (b *syncBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return b.Buffer.String() }
 
 type Gateway struct {
 	Base  string
@@ -73,6 +69,12 @@ type opts struct {
 	kind      string
 	models    []string
 	auth      bool
+}
+
+func must(t testing.TB, err error) {
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func start(t testing.TB, o opts) *Gateway {
@@ -102,38 +104,24 @@ func start(t testing.TB, o opts) *Gateway {
 		g.Mocks[name] = m
 		key := "TEST_KEY_" + strings.ToUpper(name)
 		g.env = append(g.env, key+"=test-key-"+name)
-		provs = append(provs, map[string]any{
-			"name": name, "kind": o.kind, "base_url": m.URL() + "/v1",
-			"api_key_env": key, "models": o.models,
-		})
+		provs = append(provs, map[string]any{"name": name, "kind": o.kind, "base_url": m.URL() + "/v1", "api_key_env": key, "models": o.models})
 	}
-	root := map[string]any{
-		"listen":          "127.0.0.1:0",
-		"forward_unknown": true,
-		"tiers":           []any{map[string]any{"name": "e2e", "providers": provs}},
-		"rtk":             map[string]any{"enabled": true, "min_bytes": 0, "max_bytes": 1 << 24},
-		"cache":           map[string]any{"enabled": true, "max_entries": 64, "ttl_seconds": 3600},
-	}
+	root := map[string]any{"listen": "127.0.0.1:0", "forward_unknown": true, "tiers": []any{map[string]any{"name": "e2e", "providers": provs}},
+		"rtk": map[string]any{"enabled": true, "min_bytes": 0, "max_bytes": 1 << 24}, "cache": map[string]any{"enabled": true, "max_entries": 64, "ttl_seconds": 3600}}
 	if o.auth {
 		root["auth"] = map[string]any{"secret_env": "ROUTRE_E2E_SECRET"}
 		g.env = append(g.env, "ROUTRE_E2E_SECRET=e2e-secret")
 	}
-	if err := os.WriteFile(g.cfg, []byte(mustJSON(root)), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
+	must(t, os.WriteFile(g.cfg, []byte(mustJSON(root)), 0o600))
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("free port: %v", err)
-	}
+	must(t, err)
 	addr := ln.Addr().String()
 	_ = ln.Close()
 	g.Base = "http://" + addr
 	g.log = &syncBuffer{}
 	cmd := exec.Command(binary(t), "serve", "-config", g.cfg, "-port", addr)
 	cmd.Env, cmd.Stdout, cmd.Stderr = g.env, g.log, g.log
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start serve: %v", err)
-	}
+	must(t, cmd.Start())
 	g.cmd = cmd
 	t.Cleanup(g.stop)
 	deadline := time.Now().Add(15 * time.Second)
@@ -171,9 +159,7 @@ func (g *Gateway) do(t testing.TB, method, path string, body any, hdrs map[strin
 		r = strings.NewReader(mustJSON(b))
 	}
 	req, err := http.NewRequest(method, g.Base+path, r)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
+	must(t, err)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -185,14 +171,10 @@ func (g *Gateway) do(t testing.TB, method, path string, body any, hdrs map[strin
 		}
 	}
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
-	}
+	must(t, err)
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
+	must(t, err)
 	return resp.StatusCode, data, resp.Header
 }
 func (g *Gateway) get(t testing.TB, path string, hdrs map[string]string) (int, []byte, http.Header) {
@@ -202,6 +184,12 @@ func (g *Gateway) get(t testing.TB, path string, hdrs map[string]string) (int, [
 func (g *Gateway) post(t testing.TB, path string, body any, hdrs map[string]string) (int, []byte, http.Header) {
 	t.Helper()
 	return g.do(t, http.MethodPost, path, body, hdrs)
+}
+func getOK(t testing.TB, g *Gateway, path string) []byte {
+	t.Helper()
+	code, body, _ := g.get(t, path, nil)
+	want(t, code, 200, body)
+	return body
 }
 func (g *Gateway) run(t testing.TB, args ...string) (string, error) {
 	t.Helper()
@@ -227,10 +215,7 @@ func decode(t testing.TB, data []byte) map[string]any {
 	return m
 }
 func chat(stream bool, content string) map[string]any {
-	b := map[string]any{
-		"model":    "m",
-		"messages": []any{map[string]any{"role": "user", "content": content}},
-	}
+	b := map[string]any{"model": "m", "messages": []any{map[string]any{"role": "user", "content": content}}}
 	if stream {
 		b["stream"] = true
 	}

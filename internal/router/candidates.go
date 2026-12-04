@@ -10,18 +10,17 @@ import (
 var modelAliases = map[string]string{"muse-1.2-contributor-free": "muse-spark-1.2-contributor-free", "muse-1.3-contributor-free": "muse-spark-1.3-contributor-free"}
 
 func normalizeModelAlias(model string) string {
+	tail, prefix := model, ""
 	if i := strings.Index(model, "/"); i > 0 {
-		if canonical, ok := modelAliases[model[i+1:]]; ok {
-			return model[:i+1] + canonical
-		}
+		prefix, tail = model[:i+1], model[i+1:]
 	}
-	if canonical, ok := modelAliases[model]; ok {
-		return canonical
+	if canonical, ok := modelAliases[tail]; ok {
+		return prefix + canonical
 	}
 	return model
 }
 func stripProviderPrefix(provider, model string) string {
-	if provider == "" || model == provider+"/" || !strings.HasPrefix(model, provider+"/") {
+	if provider == "" || !strings.HasPrefix(model, provider+"/") {
 		return ""
 	}
 	return model[len(provider)+1:]
@@ -151,9 +150,8 @@ func clampMaxTokens(doc map[string]any, ceiling int64) {
 	}
 	var prompt int64
 	if msgs, ok := doc["messages"]; ok {
-		if b, err := json.Marshal(msgs); err == nil {
-			prompt = tokenize.ClampCount(string(b))
-		}
+		b, _ := json.Marshal(msgs)
+		prompt = tokenize.ClampCount(string(b))
 	}
 	maxTokens := max(ceiling-prompt-512, 1024)
 	if int64(n) > maxTokens {

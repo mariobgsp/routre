@@ -8,11 +8,7 @@ import (
 	"testing"
 )
 
-func prom(m *Metrics) string {
-	var b bytes.Buffer
-	m.WriteProm(&b)
-	return b.String()
-}
+func prom(m *Metrics) string { var b bytes.Buffer; m.WriteProm(&b); return b.String() }
 func TestPrometheus(t *testing.T) {
 	m := New()
 	m.Request("codex", "p", "m", "ok")

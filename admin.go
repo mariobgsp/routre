@@ -43,19 +43,16 @@ func cmdBench(cfgPath string, targetPct float64, logger *log.Logger) error {
 			return err
 		}
 		out, _ := tk.Apply(data)
-		tb := toolTokens(data)
-		ta := toolTokens(out)
-		toolSum += reduction(tb, ta)
+		tb, ta := toolTokens(data), toolTokens(out)
+		tr := reduction(tb, ta)
+		toolSum += tr
 		totalToolBefore += tb
 		totalToolAfter += ta
-		if tb > 0 {
-			if tr := reduction(tb, ta); tr < worst {
-				worst, worstFile = tr, filepath.Base(f)
-			}
+		if tb > 0 && tr < worst {
+			worst, worstFile = tr, filepath.Base(f)
 		}
 	}
-	n := float64(len(files))
-	toolAvg := toolSum / n
+	toolAvg := toolSum / float64(len(files))
 	fmt.Println("routre bench — RTK token reduction")
 	fmt.Print("metric: BPE token count (cl100k_base, embedded); see internal/tokenize\n")
 	fmt.Printf("aggregate TOOL reduction   : %5.1f%%  (%d → %d est. tokens)  [RTK guarantee]\n", toolAvg, totalToolBefore, totalToolAfter)
@@ -87,6 +84,7 @@ func toolTokens(body []byte) int {
 	}
 	total := 0
 	count := func(s string) { total += tokenize.Count(s, tokenize.KindOpenAI) }
+	text := func(v any) string { s, _ := v.(string); return s }
 	msgs, _ := doc["messages"].([]any)
 	for _, m := range msgs {
 		msg, _ := m.(map[string]any)
@@ -102,23 +100,17 @@ func toolTokens(body []byte) int {
 			b, _ := blk.(map[string]any)
 			switch b["type"] {
 			case "tool_result":
-				switch c := b["content"].(type) {
-				case string:
-					count(c)
-				case []any:
-					for _, tb := range c {
-						if tbm, ok := tb.(map[string]any); ok {
-							if s, ok := tbm["text"].(string); ok {
-								count(s)
-							}
-						}
+				if s, ok := b["content"].(string); ok {
+					count(s)
+				} else if arr, ok := b["content"].([]any); ok {
+					for _, tb := range arr {
+						tbm, _ := tb.(map[string]any)
+						count(text(tbm["text"]))
 					}
 				}
 			case "text":
 				if role == "tool" {
-					if s, ok := b["text"].(string); ok {
-						count(s)
-					}
+					count(text(b["text"]))
 				}
 			}
 		}

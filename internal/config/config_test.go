@@ -9,10 +9,13 @@ import (
 
 func testFile(t *testing.T, content string) string {
 	p := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+	must(t, os.WriteFile(p, []byte(content), 0o600))
+	return p
+}
+func must(t *testing.T, err error) {
+	if err != nil {
 		t.Fatal(err)
 	}
-	return p
 }
 
 const validJSON = `{"listen":"127.0.0.1:1","tiers":[{"name":"t","providers":[{"name":"p","kind":"openai","base_url":"http://x","api_key_env":"K","models":["m"]}]}]}`
@@ -33,15 +36,11 @@ func TestStoreLifecycle(t *testing.T) {
 	if err := s.Load(); err != nil || got.Listen != "127.0.0.1:1" || rec.c.Listen != "127.0.0.1:1" {
 		t.Fatalf("load callbacks: err=%v onLoad=%q reconfigure=%q", err, got.Listen, rec.c.Listen)
 	}
-	if err := os.WriteFile(p, []byte(`{"listen":"127.0.0.1:2","tiers":[]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(p, []byte(`{"listen":"127.0.0.1:2","tiers":[]}`), 0o600))
 	if err := s.Reload(); err != nil || got.Listen != "127.0.0.1:2" {
 		t.Fatalf("reload: err=%v listen=%q", err, got.Listen)
 	}
-	if err := os.WriteFile(p, []byte("not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(p, []byte("not json"), 0o600))
 	if err := s.Reload(); err == nil || s.Get().Listen != "127.0.0.1:2" {
 		t.Fatalf("rollback: err=%v listen=%q", err, s.Get().Listen)
 	}
@@ -75,9 +74,7 @@ func TestEnvFilePrecedence(t *testing.T) {
 	t.Setenv("WIN", "shell")
 	os.Unsetenv("A")
 	os.Unsetenv("B")
-	if err := LoadEnvFile(p); err != nil {
-		t.Fatal(err)
-	}
+	must(t, LoadEnvFile(p))
 	if os.Getenv("A") != "quoted" || os.Getenv("B") != "plain" || os.Getenv("WIN") != "shell" {
 		t.Fatalf("env: A=%q B=%q WIN=%q", os.Getenv("A"), os.Getenv("B"), os.Getenv("WIN"))
 	}
@@ -88,9 +85,7 @@ func TestEnvFilePrecedence(t *testing.T) {
 func TestEnvFileWriter(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "sub", "routre.env")
 	for _, kv := range [][2]string{{"A", "1"}, {"B", "2"}, {"A", "3"}} {
-		if err := SetEnvFileValue(p, kv[0], kv[1]); err != nil {
-			t.Fatal(err)
-		}
+		must(t, SetEnvFileValue(p, kv[0], kv[1]))
 	}
 	if v, ok, err := EnvFileValue(p, "A"); err != nil || !ok || v != "3" {
 		t.Fatalf("A = %q %v %v", v, ok, err)

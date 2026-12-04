@@ -25,10 +25,8 @@ func TestRecordAggregationAndCost(t *testing.T) {
 	if r.CostUSD < 0.00031 || r.CostUSD > 0.00033 || r.SavedUSD < 0.000047 || r.SavedUSD > 0.000049 {
 		t.Fatalf("cost=%v saved=%v", r.CostUSD, r.SavedUSD)
 	}
-}
-func TestRecordFullCacheSavings(t *testing.T) {
-	s := New("")
-	p := Prices{InputPerMillion: 1, OutputPerMillion: 4}
+	s = New("")
+	p = Prices{InputPerMillion: 1, OutputPerMillion: 4}
 	s.RecordFull("openai", "gpt-4o", 1_000_000, 1000, 0, 0, 1_000_000, 0, p, 0)
 	if got := s.Snapshot()[0].CacheSavingsUSD; got < 0.899 || got > 0.901 {
 		t.Fatalf("read savings = %v", got)

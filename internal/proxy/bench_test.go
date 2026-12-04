@@ -19,8 +19,12 @@ const (
 	speedupTarget = 100.0
 )
 
-func BenchmarkGatewayAddedLatency1MB(b *testing.B)  { benchmarkGatewayAddedLatency(b, 1<<20) }
-func BenchmarkGatewayAddedLatency10MB(b *testing.B) { benchmarkGatewayAddedLatency(b, 10<<20) }
+func BenchmarkGatewayAddedLatency1MB(b *testing.B) {
+	benchmarkGatewayAddedLatencyConfig(b, 1<<20, true, true)
+}
+func BenchmarkGatewayAddedLatency10MB(b *testing.B) {
+	benchmarkGatewayAddedLatencyConfig(b, 10<<20, true, true)
+}
 func BenchmarkEnvelopePasses(b *testing.B) {
 	for _, tc := range []struct {
 		name  string
@@ -36,9 +40,6 @@ func BenchmarkEnvelopePasses(b *testing.B) {
 			benchmarkGatewayAddedLatencyConfig(b, 1<<20, tc.rtk, tc.cache)
 		})
 	}
-}
-func benchmarkGatewayAddedLatency(b *testing.B, size int) {
-	benchmarkGatewayAddedLatencyConfig(b, size, true, true)
 }
 func benchmarkGatewayAddedLatencyConfig(b *testing.B, size int, rtkOn, cacheOn bool) {
 	b.Helper()
@@ -89,13 +90,7 @@ func reportLatency(b *testing.B, durs []time.Duration, targetSize, bodySize int,
 		b.Fatal("no samples")
 	}
 	sort.Slice(durs, func(i, j int) bool { return durs[i] < durs[j] })
-	quantile := func(q float64) time.Duration {
-		idx := int(q * float64(len(durs)-1))
-		if idx < 0 {
-			idx = 0
-		}
-		return durs[idx]
-	}
+	quantile := func(q float64) time.Duration { return durs[int(q*float64(len(durs)-1))] }
 	ms := func(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
 	p50, p95, p99 := quantile(0.50), quantile(0.95), quantile(0.99)
 	b.ReportMetric(ms(p50), "p50_ms")

@@ -31,22 +31,15 @@ func (h *Handlers) authorized(r *http.Request, processToken string) bool {
 	if presented == "" {
 		presented = bearerKey(r)
 	}
-	if presented == "" {
-		return false
-	}
-	return secureEqual(presented, secret) || (processToken != "" && secureEqual(presented, processToken))
+	return presented != "" && (secureEqual(presented, secret) || processToken != "" && secureEqual(presented, processToken))
 }
 func secureEqual(a, b string) bool {
 	return len(a) == len(b) && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 func (h *Handlers) authMiddleware(processToken string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if h.Cfg.Get().Auth.SecretEnv == "" {
-			next.ServeHTTP(w, r)
-			return
-		}
 		p := r.URL.Path
-		if p == "/healthz" || p == "/metrics" || p == "/ui" || strings.HasPrefix(p, "/ui/") {
+		if h.Cfg.Get().Auth.SecretEnv == "" || p == "/healthz" || p == "/metrics" || p == "/ui" || strings.HasPrefix(p, "/ui/") {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -61,25 +54,16 @@ func (h *Handlers) authMiddleware(processToken string, next http.Handler) http.H
 }
 func (h *Handlers) providerKey(envName string) (string, bool) {
 	if h != nil && h.Keys != nil {
-		if v, ok := h.Keys.Get(envName); ok && v != "" {
+		if v, _ := h.Keys.Get(envName); v != "" {
 			return v, false
 		}
 	}
-	if v := os.Getenv(envName); v != "" {
-		return v, false
-	}
-	return "", true
+	v := os.Getenv(envName)
+	return v, v == ""
 }
 
-var (
-	opencodeSessID   string
-	opencodeSessOnce sync.Once
-)
+var opencodeSessionID = sync.OnceValue(rand.Text)
 
-func opencodeSessionID() string {
-	opencodeSessOnce.Do(func() { opencodeSessID = rand.Text() })
-	return opencodeSessID
-}
 func bearerKey(r *http.Request) string {
 	if a := r.Header.Get("Authorization"); strings.HasPrefix(a, "Bearer ") {
 		return strings.TrimPrefix(a, "Bearer ")

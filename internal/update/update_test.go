@@ -50,12 +50,8 @@ func TestApplyReplacesBinaryAtomically(t *testing.T) {
 	rel := serveRelease(t, makeTar(t, "routre", payload), false)
 	dir := t.TempDir()
 	current := filepath.Join(dir, "routre")
-	if err := os.WriteFile(current, []byte("old"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := rel.Apply(current); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(current, []byte("old"), 0o755))
+	must(t, rel.Apply(current))
 	got, err := os.ReadFile(current)
 	info, serr := os.Stat(current)
 	if err != nil || serr != nil || !bytes.Equal(got, payload) || info.Mode().Perm() != 0o755 {
@@ -70,9 +66,7 @@ func TestApplyAbortsOnChecksumMismatch(t *testing.T) {
 	dir := t.TempDir()
 	current := filepath.Join(dir, "routre")
 	old := []byte("old-binary-content")
-	if err := os.WriteFile(current, old, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(current, old, 0o755))
 	err := rel.Apply(current)
 	if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Fatalf("error = %v", err)

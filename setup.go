@@ -13,26 +13,18 @@ import (
 func cmdSetup(cfgPath string, detect bool, logger *log.Logger) error {
 	in := bufio.NewReader(os.Stdin)
 	ask := func(prompt, def string) string {
-		if def == "" {
-			fmt.Printf("%s: ", prompt)
-		} else {
-			fmt.Printf("%s [%s]: ", prompt, def)
+		if def != "" {
+			prompt += " [" + def + "]"
 		}
-		line, err := in.ReadString('\n')
-		if err != nil && line == "" {
-			return def
+		fmt.Printf("%s: ", prompt)
+		line, _ := in.ReadString('\n')
+		if line = strings.TrimSpace(line); line != "" {
+			return line
 		}
-		if line = strings.TrimSpace(line); line == "" {
-			return def
-		}
-		return line
+		return def
 	}
 	yes := func(prompt string, def bool) bool {
-		d := "n"
-		if def {
-			d = "y"
-		}
-		return strings.HasPrefix(strings.ToLower(ask(prompt, d)), "y")
+		return strings.HasPrefix(strings.ToLower(ask(prompt, map[bool]string{true: "y", false: "n"}[def])), "y")
 	}
 	fmt.Println("routre setup — interactive configuration")
 	fmt.Print("(API keys are written to routre.env, never into the config)\n\n")
@@ -49,11 +41,7 @@ func cmdSetup(cfgPath string, detect bool, logger *log.Logger) error {
 			logger.Printf("skipped: kind must be openai or anthropic")
 			continue
 		}
-		defURL := "https://api.openai.com/v1"
-		if p.Kind == config.KindAnthropic {
-			defURL = "https://api.anthropic.com"
-		}
-		p.BaseURL = ask("base URL (OpenAI-compatible endpoint)", defURL)
+		p.BaseURL = ask("base URL (OpenAI-compatible endpoint)", map[config.Kind]string{config.KindAnthropic: "https://api.anthropic.com", config.KindOpenAI: "https://api.openai.com/v1"}[p.Kind])
 		if m := ask("models (comma-separated; empty = auto-discover)", ""); m != "" {
 			p.Models = strings.Split(m, ",")
 		}

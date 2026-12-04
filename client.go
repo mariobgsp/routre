@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -32,14 +33,12 @@ func cmdList(cfgPath, url string, asJSON bool, _ *log.Logger) error {
 	}
 	for _, t := range cfg.Tiers {
 		for _, p := range t.Providers {
-			_, keySet := os.LookupEnv(p.APIKeyEnv)
-			price := "cost n/a"
+			keyState, price := "key MISSING", "cost n/a"
+			if _, ok := os.LookupEnv(p.APIKeyEnv); ok {
+				keyState = "key ok"
+			}
 			if p.PriceIn > 0 || p.PriceOut > 0 {
 				price = fmt.Sprintf("$%.4f/M in, $%.4f/M out", p.PriceIn, p.PriceOut)
-			}
-			keyState := "key MISSING"
-			if keySet {
-				keyState = "key ok"
 			}
 			fmt.Printf("  [%s] %-14s %-9s %-8s models=%s %s\n", t.Name, p.Name, p.Kind, keyState, strings.Join(p.Models, ","), price)
 		}
@@ -54,9 +53,7 @@ func cmdListJSON(cfg config.Config, url string) error {
 		for _, p := range t.Providers {
 			_, keySet := os.LookupEnv(p.APIKeyEnv)
 			providers = append(providers, map[string]any{
-				"name": p.Name, "tier": t.Name, "kind": string(p.Kind),
-				"base_url": p.BaseURL, "api_key_env": p.APIKeyEnv,
-				"models": p.Models, "key_set": keySet,
+				"name": p.Name, "tier": t.Name, "kind": string(p.Kind), "base_url": p.BaseURL, "api_key_env": p.APIKeyEnv, "models": p.Models, "key_set": keySet,
 			})
 		}
 	}
@@ -86,31 +83,24 @@ func loadRows(url string) ([]usage.Row, bool) {
 	}
 	return rows, live
 }
-func buildListJSON(rows []usage.Row, providers []map[string]any, live bool) ([]byte, error) {
-	var prompt, completion, saved, requests int64
-	var cost, savedUSD float64
+func sumRows(rows []usage.Row) (t usage.Row) {
 	for _, r := range rows {
-		prompt += r.PromptTokens
-		completion += r.CompletionTokens
-		saved += r.TotalSavedTokens()
-		requests += r.Requests
-		cost += r.CostUSD
-		savedUSD += r.SavedUSD
+		t.Add(r)
 	}
+	return
+}
+func buildListJSON(rows []usage.Row, providers []map[string]any, live bool) ([]byte, error) {
+	t := sumRows(rows)
 	return json.MarshalIndent(map[string]any{
 		"source": map[string]any{"live": live}, "providers": providers, "ledger": rows,
 		"totals": map[string]any{
-			"requests": requests, "prompt_tokens": prompt, "completion_tokens": completion,
-			"saved_tokens": saved, "cost_usd": cost, "saved_usd": savedUSD,
+			"requests": t.Requests, "prompt_tokens": t.PromptTokens, "completion_tokens": t.CompletionTokens,
+			"saved_tokens": t.TotalSavedTokens(), "cost_usd": t.CostUSD, "saved_usd": t.SavedUSD,
 		},
 	}, "", "  ")
 }
 func printUsageTo(w io.Writer, rows []usage.Row, live bool) {
-	source := "persisted"
-	if live {
-		source = "live"
-	}
-	fmt.Fprintf(w, "\n== token & cost ledger ==\n  source: %s\n", source)
+	fmt.Fprintf(w, "\n== token & cost ledger ==\n  source: %s\n", map[bool]string{true: "live", false: "persisted"}[live])
 	if len(rows) == 0 {
 		fmt.Fprintln(w, "  no traffic yet — make a request through the gateway")
 		return
@@ -118,10 +108,7 @@ func printUsageTo(w io.Writer, rows []usage.Row, live bool) {
 	by := map[string]*usage.Row{}
 	var names []string
 	for _, r := range rows {
-		c := r.Provider
-		if c == "" {
-			c = "unknown"
-		}
+		c := cmp.Or(r.Provider, "unknown")
 		if by[c] == nil {
 			by[c] = &usage.Row{Provider: c}
 			names = append(names, c)
@@ -129,31 +116,24 @@ func printUsageTo(w io.Writer, rows []usage.Row, live bool) {
 		by[c].Add(r)
 	}
 	sort.Strings(names)
-	var reqs, prompt, completion, saved int64
-	var cost, savedUSD float64
 	for _, c := range names {
 		r := by[c]
-		reqs += r.Requests
-		prompt += r.PromptTokens
-		completion += r.CompletionTokens
-		saved += r.TotalSavedTokens()
-		cost += r.CostUSD
-		savedUSD += r.SavedUSD
 		fmt.Fprintf(w, "\n  %s\n    requests: %d\n    consumed: %d tokens (%d in + %d out)\n    saved:    %d tokens (rtk %d + cache %d)\n",
 			c, r.Requests, r.TotalTokens(), r.PromptTokens, r.CompletionTokens, r.TotalSavedTokens(), r.RTKSavedTokens, r.CacheSavedTokens)
 	}
+	t := sumRows(rows)
 	totalCost, totalSaved := "n/a", "n/a"
-	if cost > 0 || savedUSD > 0 {
-		totalCost, totalSaved = fmt.Sprintf("$%.4f", cost), fmt.Sprintf("$%.4f", savedUSD)
+	if t.CostUSD > 0 || t.SavedUSD > 0 {
+		totalCost, totalSaved = fmt.Sprintf("$%.4f", t.CostUSD), fmt.Sprintf("$%.4f", t.SavedUSD)
 	}
 	pctVal := 0.0
-	if base := prompt + completion + saved; base > 0 {
-		pctVal = 100 * float64(saved) / float64(base)
+	if base := t.TotalTokens() + t.TotalSavedTokens(); base > 0 {
+		pctVal = 100 * float64(t.TotalSavedTokens()) / float64(base)
 	}
 	fmt.Fprintf(w, "\n  TOTAL\n    requests: %d\n    consumed: %d tokens (%d in + %d out)\n    saved:    %d tokens (%.1f%% of consumed)\n    cost:     %s   saved: %s\n",
-		reqs, prompt+completion, prompt, completion, saved, pctVal, totalCost, totalSaved)
-	if saved > 0 {
-		fmt.Fprintf(w, "\n  9-MB gateway • bench-gated 90%% RTK • saved %d tokens (%s) you would have paid\n", saved, totalSaved)
+		t.Requests, t.TotalTokens(), t.PromptTokens, t.CompletionTokens, t.TotalSavedTokens(), pctVal, totalCost, totalSaved)
+	if t.TotalSavedTokens() > 0 {
+		fmt.Fprintf(w, "\n  9-MB gateway • bench-gated 90%% RTK • saved %d tokens (%s) you would have paid\n", t.TotalSavedTokens(), totalSaved)
 	}
 }
 func fetchJSON(url string) (map[string]any, error) {
@@ -201,10 +181,8 @@ func cmdLogs(cfgPath string, args []string, logger *log.Logger) error {
 	var keep func(reqlog.Entry) bool
 	if *errorsOnly || *providerFilter != "" {
 		keep = func(e reqlog.Entry) bool {
-			if *errorsOnly && e.Status < 400 && e.Class != "all_failed" && e.Class != "failover" && e.Class != "error" {
-				return false
-			}
-			return *providerFilter == "" || e.Provider == *providerFilter
+			return (!*errorsOnly || e.Status >= 400 || e.Class == "all_failed" || e.Class == "failover" || e.Class == "error") &&
+				(*providerFilter == "" || e.Provider == *providerFilter)
 		}
 	}
 	if *follow {
@@ -229,9 +207,8 @@ func printLines(lines []string, keep func(reqlog.Entry) bool) {
 		if l == "" {
 			continue
 		}
-		if keep == nil {
-			fmt.Println(l)
-		} else if e, ok := parseEntry(l); ok && keep(e) {
+		e, ok := parseEntry(l)
+		if keep == nil || ok && keep(e) {
 			fmt.Println(l)
 		}
 	}

@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestUnescapeDifferential(t *testing.T) {
+func TestUnescapeAndFields(t *testing.T) {
 	for _, raw := range []string{`plain ascii`, `a\n\t\"\\`, `caf\u00e9`, `\uD83D\uDE00`, `\uD800`} {
 		var want string
 		if err := json.Unmarshal([]byte(`"`+raw+`"`), &want); err != nil {
@@ -15,8 +15,6 @@ func TestUnescapeDifferential(t *testing.T) {
 			t.Errorf("Unescape(%q) = %q, want %q", raw, got, want)
 		}
 	}
-}
-func TestFieldsAndSpans(t *testing.T) {
 	body := []byte(`{"model":"gpt-5","stream":true,"nested":{"a":[1,2]},"s":"a\"b"}`)
 	if Model(body) != "gpt-5" || !Stream(body) {
 		t.Fatal("Model/Stream mismatch")

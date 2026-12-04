@@ -7,13 +7,13 @@ import (
 	"github.com/mariobgsp/routre/internal/config"
 	"log"
 	"os"
+	"slices"
 	"sort"
 )
 
 func cmdModels(args []string, logger *log.Logger) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		fmt.Fprintln(os.Stderr, "usage: routre models sync [-dry-run] [-prune] [-json] [-config config.json]")
-		fmt.Fprintln(os.Stderr, "       routre models diff  [-prune] [-json] [-config config.json]  (dry-run alias)")
+		fmt.Fprint(os.Stderr, "usage: routre models sync [-dry-run] [-prune] [-json] [-config config.json]\n       routre models diff  [-prune] [-json] [-config config.json]  (dry-run alias)\n")
 		return nil
 	}
 	if args[0] != "sync" && args[0] != "diff" {
@@ -90,10 +90,8 @@ func cmdModelsSync(args []string, logger *log.Logger, dryRunForced bool) error {
 		}
 	}
 	if *asJSON {
-		b, _ := json.MarshalIndent(map[string]any{
-			"dry_run": *dryRun, "prune": *prune,
-			"total_added": totalAdded, "total_removed": totalRemoved, "providers": diffs,
-		}, "", "  ")
+		b, _ := json.MarshalIndent(map[string]any{"dry_run": *dryRun, "prune": *prune,
+			"total_added": totalAdded, "total_removed": totalRemoved, "providers": diffs}, "", "  ")
 		fmt.Println(string(b))
 		return nil
 	}
@@ -112,36 +110,26 @@ func cmdModelsSync(args []string, logger *log.Logger, dryRunForced bool) error {
 	return nil
 }
 func diffIDs(after, before []string) (added, removed []string) {
-	oldSet := make(map[string]bool, len(before))
-	for _, m := range before {
-		oldSet[m] = true
-	}
-	newSet := make(map[string]bool, len(after))
 	for _, m := range after {
-		newSet[m] = true
-		if !oldSet[m] {
+		if !slices.Contains(before, m) {
 			added = append(added, m)
 		}
 	}
 	for _, m := range before {
-		if !newSet[m] {
+		if !slices.Contains(after, m) {
 			removed = append(removed, m)
 		}
 	}
 	sort.Strings(added)
 	sort.Strings(removed)
-	return added, removed
+	return
 }
 func persistDiscoveredModels(st *config.Store, live map[string][]string, logger *log.Logger) int {
 	cfg := st.Get()
-	tiers := make([]config.Tier, len(cfg.Tiers))
-	for i := range cfg.Tiers {
-		tiers[i] = cfg.Tiers[i]
-		tiers[i].Providers = append([]config.Provider(nil), cfg.Tiers[i].Providers...)
-	}
-	cfg.Tiers = tiers
+	cfg.Tiers = slices.Clone(cfg.Tiers)
 	added := 0
 	for ti := range cfg.Tiers {
+		cfg.Tiers[ti].Providers = slices.Clone(cfg.Tiers[ti].Providers)
 		for pi := range cfg.Tiers[ti].Providers {
 			p := &cfg.Tiers[ti].Providers[pi]
 			merged, newIDs := config.MergeModelIDs(p.Models, live[p.Name])

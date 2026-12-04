@@ -27,11 +27,6 @@ func newClient() *http.Client {
 	tr.ResponseHeaderTimeout = 30 * time.Second
 	return &http.Client{Transport: tr, Timeout: 10 * time.Minute}
 }
-func newNoRedirectClient() *http.Client {
-	c := newClient()
-	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return c
-}
 
 type Release struct{ Tag, AssetURL, ChecksumURL string }
 
@@ -44,13 +39,15 @@ func assetName() string {
 }
 func Latest() (*Release, error) {
 	asset := assetName()
-	url := fmt.Sprintf("%s/%s/%s/releases/latest/download/%s", baseHost, Owner, Repo, asset)
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	base := fmt.Sprintf("%s/%s/%s/releases", baseHost, Owner, Repo)
+	req, err := http.NewRequest(http.MethodGet, base+"/latest/download/"+asset, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "routre-update")
-	resp, err := newNoRedirectClient().Do(req)
+	client := newClient()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("resolve latest release: %w", err)
 	}
@@ -63,7 +60,7 @@ func Latest() (*Release, error) {
 	if tag == "" {
 		return nil, fmt.Errorf("could not determine latest tag from redirect %q", loc)
 	}
-	download := fmt.Sprintf("%s/%s/%s/releases/download/%s", baseHost, Owner, Repo, tag)
+	download := base + "/download/" + tag
 	return &Release{Tag: tag, AssetURL: download + "/" + asset, ChecksumURL: download + "/checksums.txt"}, nil
 }
 func tagFromLocation(loc string) string {

@@ -12,10 +12,8 @@ func TestCountKnown(t *testing.T) {
 			t.Errorf("Count(%q) = %d, want %d", text, got, want)
 		}
 	}
-}
-func TestEstimate(t *testing.T) {
-	cases := map[string]int{"": 0, "a": 1, "abcdefgh": 2, "ab\ncd": 2, "你好世界": 4}
-	for text, want := range cases {
+	estimates := map[string]int{"": 0, "a": 1, "abcdefgh": 2, "ab\ncd": 2, "你好世界": 4}
+	for text, want := range estimates {
 		if got := Estimate(text); got != want {
 			t.Errorf("Estimate(%q) = %d, want %d", text, got, want)
 		}

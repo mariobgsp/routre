@@ -54,15 +54,14 @@ func loadVocab() (map[string]uint16, error) {
 			}
 			m[string(raw)] = uint16(r)
 		}
-		if err := sc.Err(); err != nil {
-			vocabErr = err
+		if vocabErr = sc.Err(); vocabErr != nil {
 			return
 		}
 		if len(m) == 0 {
 			vocabErr = io.ErrUnexpectedEOF
-			return
+		} else {
+			rank = m
 		}
-		rank = m
 	})
 	return rank, vocabErr
 }

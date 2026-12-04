@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -57,17 +58,12 @@ type TimeoutsConfig struct {
 	GenerationSeconds int `json:"generation_seconds,omitempty"`
 }
 
-func (t TimeoutsConfig) Candidate() time.Duration {
-	return time.Duration(t.CandidateSeconds) * time.Second
-}
-func (t TimeoutsConfig) Request() time.Duration { return time.Duration(t.RequestSeconds) * time.Second }
-func (t TimeoutsConfig) Header() time.Duration  { return time.Duration(t.HeaderSeconds) * time.Second }
-func (t TimeoutsConfig) Extension() time.Duration {
-	return time.Duration(t.ExtensionSeconds) * time.Second
-}
-func (t TimeoutsConfig) Generation() time.Duration {
-	return time.Duration(t.GenerationSeconds) * time.Second
-}
+func secs(n int) time.Duration                     { return time.Duration(n) * time.Second }
+func (t TimeoutsConfig) Candidate() time.Duration  { return secs(t.CandidateSeconds) }
+func (t TimeoutsConfig) Request() time.Duration    { return secs(t.RequestSeconds) }
+func (t TimeoutsConfig) Header() time.Duration     { return secs(t.HeaderSeconds) }
+func (t TimeoutsConfig) Extension() time.Duration  { return secs(t.ExtensionSeconds) }
+func (t TimeoutsConfig) Generation() time.Duration { return secs(t.GenerationSeconds) }
 
 type PersistConfig struct {
 	Enabled         bool   `json:"enabled"`
@@ -102,16 +98,11 @@ type HealthCheckConfig struct {
 
 func Default() Config {
 	return Config{Listen: "127.0.0.1:20128", LogLevel: "info", Tiers: []Tier{}, RTK: RTKConfig{Enabled: true, MaxBytes: 10 << 20, Level: "routre", ScanBytes: 512 << 10, BudgetMS: 150},
-		Cache:          CacheConfig{Enabled: true, MaxEntries: 16384, TTLSeconds: 604800, MaxBytes: 128 << 20, SlidingTTL: true},
-		ForwardUnknown: true, HealthCheck: HealthCheckConfig{IntervalSeconds: 30},
-		Timeouts: TimeoutsConfig{CandidateSeconds: 45, RequestSeconds: 180, HeaderSeconds: 120, ExtensionSeconds: 45, GenerationSeconds: 300},
-		Persist:  PersistConfig{Enabled: true, IntervalSeconds: 60}}
+		Cache: CacheConfig{Enabled: true, MaxEntries: 16384, TTLSeconds: 604800, MaxBytes: 128 << 20, SlidingTTL: true}, ForwardUnknown: true,
+		HealthCheck: HealthCheckConfig{IntervalSeconds: 30}, Timeouts: TimeoutsConfig{CandidateSeconds: 45, RequestSeconds: 180, HeaderSeconds: 120, ExtensionSeconds: 45, GenerationSeconds: 300},
+		Persist: PersistConfig{Enabled: true, IntervalSeconds: 60}}
 }
-func def(p *int, v int) {
-	if *p == 0 {
-		*p = v
-	}
-}
+
 func (c *Config) Validate() error {
 	if c.Listen == "" {
 		return fmt.Errorf("config: listen address is empty")
@@ -138,19 +129,18 @@ func (c *Config) Validate() error {
 		}
 	}
 	r := &c.RTK
-	def(&r.ScanBytes, 512<<10)
-	def(&r.BudgetMS, 150)
-	switch r.Level {
-	case "", "standard", "routre", "caveman":
-	default:
+	for _, d := range []struct {
+		p *int
+		v int
+	}{{&r.ScanBytes, 512 << 10}, {&r.BudgetMS, 150}, {&c.Timeouts.CandidateSeconds, 45}, {&c.Timeouts.RequestSeconds, 180},
+		{&c.Timeouts.HeaderSeconds, 120}, {&c.Timeouts.GenerationSeconds, 300}, {&c.Persist.IntervalSeconds, 60}} {
+		if *d.p == 0 {
+			*d.p = d.v
+		}
+	}
+	if !slices.Contains([]string{"", "standard", "routre", "caveman"}, r.Level) {
 		return fmt.Errorf("config: rtk.level must be \"standard\" or \"routre\", got %q", r.Level)
 	}
-	t := &c.Timeouts
-	def(&t.CandidateSeconds, 45)
-	def(&t.RequestSeconds, 180)
-	def(&t.HeaderSeconds, 120)
-	def(&t.GenerationSeconds, 300)
-	def(&c.Persist.IntervalSeconds, 60)
 	return nil
 }
 
@@ -203,11 +193,7 @@ func (s *Store) load(what string) error {
 	}
 	return nil
 }
-func (s *Store) Get() Config {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.cfg
-}
+func (s *Store) Get() Config  { s.mu.RLock(); defer s.mu.RUnlock(); return s.cfg }
 func (s *Store) Path() string { return s.path }
 func (s *Store) Save(cfg Config) error {
 	if err := cfg.Validate(); err != nil {
@@ -220,24 +206,18 @@ func (s *Store) Save(cfg Config) error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
+	if err := os.WriteFile(s.path+".tmp", append(data, '\n'), 0o644); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
+	if err := os.Rename(s.path+".tmp", s.path); err != nil {
 		return err
 	}
 	return s.Load()
 }
 func MergeModelIDs(existing, discovered []string) (merged, added []string) {
-	seen := make(map[string]bool, len(existing)+len(discovered))
-	merged = append([]string(nil), existing...)
-	for _, m := range merged {
-		seen[m] = true
-	}
+	merged = slices.Clone(existing)
 	for _, m := range discovered {
-		if !seen[m] {
-			seen[m] = true
+		if !slices.Contains(merged, m) && !slices.Contains(added, m) {
 			added = append(added, m)
 		}
 	}
@@ -303,8 +283,7 @@ func SetEnvFileValue(path, key, value string) error {
 	found := false
 	for i, raw := range lines {
 		if k, _, ok := envKV(raw); ok && k == key {
-			lines[i] = key + "=" + value
-			found = true
+			lines[i], found = key+"="+value, true
 		}
 	}
 	if !found {

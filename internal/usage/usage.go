@@ -88,16 +88,6 @@ func Load(path string) (*Store, error) {
 	return s, nil
 }
 func keyOf(provider, model string) string { return provider + "\x00" + model }
-func (s *Store) foldRowLocked(k string, r *Row) {
-	ok := keyOf(r.Provider, "_other")
-	other := s.rows[ok]
-	if other == nil {
-		other = &Row{Provider: r.Provider, Model: "_other"}
-		s.rows[ok] = other
-	}
-	other.Add(*r)
-	delete(s.rows, k)
-}
 func (s *Store) foldLocked(target int) {
 	for k, r := range s.rows {
 		if len(s.rows) <= target {
@@ -109,7 +99,14 @@ func (s *Store) foldLocked(target int) {
 		if _, reserved := s.reserved[r.Model]; reserved {
 			continue
 		}
-		s.foldRowLocked(k, r)
+		ok := keyOf(r.Provider, "_other")
+		other := s.rows[ok]
+		if other == nil {
+			other = &Row{Provider: r.Provider, Model: "_other"}
+			s.rows[ok] = other
+		}
+		other.Add(*r)
+		delete(s.rows, k)
 	}
 }
 func (s *Store) rowFor(provider, model string) *Row {
@@ -118,14 +115,13 @@ func (s *Store) rowFor(provider, model string) *Row {
 		return r
 	}
 	if len(s.rows) >= maxRows {
-		if _, reserved := s.reserved[model]; reserved {
-			s.foldLocked(maxRows - 1)
-		} else {
-			model = "_other"
-			k = keyOf(provider, model)
+		if _, reserved := s.reserved[model]; !reserved {
+			model, k = "_other", keyOf(provider, "_other")
 			if r, ok := s.rows[k]; ok {
 				return r
 			}
+		} else {
+			s.foldLocked(maxRows - 1)
 		}
 	}
 	r := &Row{Provider: provider, Model: model}
@@ -141,10 +137,7 @@ func (s *Store) RecordFull(provider, model string, prompt, completion int64, rtk
 	if providerReportedCost > 0 {
 		cost = providerReportedCost
 	}
-	var cacheSavings float64
-	if p.InputPerMillion > 0 {
-		cacheSavings = (float64(cacheRead)*0.9 - float64(cacheCreation)*0.25) * p.InputPerMillion / 1e6
-	}
+	cacheSavings := (float64(cacheRead)*0.9 - float64(cacheCreation)*0.25) * p.InputPerMillion / 1e6
 	s.mu.Lock()
 	s.rowFor(provider, model).Add(Row{
 		PromptTokens: prompt, CompletionTokens: completion,
@@ -174,9 +167,8 @@ func (s *Store) Save() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	if err := os.WriteFile(s.path+".tmp", data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	return os.Rename(s.path+".tmp", s.path)
 }

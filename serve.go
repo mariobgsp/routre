@@ -7,7 +7,6 @@ import (
 	"github.com/mariobgsp/routre/internal/metrics"
 	"github.com/mariobgsp/routre/internal/proxy"
 	"github.com/mariobgsp/routre/internal/reqlog"
-	"github.com/mariobgsp/routre/internal/router"
 	"github.com/mariobgsp/routre/internal/rtk"
 	"github.com/mariobgsp/routre/internal/usage"
 	"log"
@@ -24,7 +23,6 @@ func cmdServe(cfgPath, port string, logger *log.Logger, debug bool) error {
 	if debug {
 		logger.Printf("debug: verbose trace enabled (--debug / ROUTRE_DEBUG=1)")
 		proxy.SetDebug(true, logger)
-		router.SetDebug(true, logger)
 	}
 	st := config.NewStore(cfgPath)
 	if err := st.Load(); err != nil {
@@ -83,6 +81,9 @@ func cmdServe(cfgPath, port string, logger *log.Logger, debug bool) error {
 			h.SetCacheWarm(n, time.Now())
 		}()
 		savePersist = func(why string) {
+			if err := use.Save(); err != nil {
+				logger.Printf("usage save (%s) failed: %v", why, err)
+			}
 			if err := cache.SaveFile(cch, cachePath); err != nil {
 				logger.Printf("cache save (%s) failed: %v", why, err)
 			}
@@ -180,17 +181,13 @@ func cmdCheck(cfgPath string, logger *log.Logger) error {
 	if len(cfg.Tiers) == 0 {
 		logger.Printf("warning: no tiers configured")
 	}
-	ok := true
-	providers := 0
+	ok, providers := true, 0
 	for _, t := range cfg.Tiers {
 		for _, p := range t.Providers {
 			providers++
 			_, present := os.LookupEnv(p.APIKeyEnv)
-			status := "OK"
-			if !present {
-				status = "MISSING KEY (" + p.APIKeyEnv + ")"
-				ok = false
-			}
+			ok = ok && present
+			status := map[bool]string{true: "OK", false: "MISSING KEY (" + p.APIKeyEnv + ")"}[present]
 			logger.Printf("tier %-12s provider %-14s kind=%-9s %s", t.Name, p.Name, p.Kind, status)
 		}
 	}
