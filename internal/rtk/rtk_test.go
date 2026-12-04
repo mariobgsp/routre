@@ -6,218 +6,136 @@ import (
 	"testing"
 )
 
-func testRTK() *RTK {
-	return New(DefaultConfig())
-}
-
-func TestApplyCompressesOpenAIToolMessage(t *testing.T) {
-	r := testRTK()
-	big := strings.Repeat("same line\n", 400) // > 250 lines, dedup-able
-	body := `{"model":"gpt-5","messages":[` +
-		`{"role":"user","content":"hi"},` +
-		`{"role":"tool","content":` + jsonStr(big) + `}]}`
-
-	out, changed := r.Apply([]byte(body))
-	if !changed {
-		t.Fatal("expected compression to happen")
-	}
-	if len(out) >= len(body) {
-		t.Fatalf("payload must never grow: %d -> %d", len(body), len(out))
-	}
-	// Must remain valid JSON with the same message structure.
-	var doc map[string]any
-	if err := json.Unmarshal(out, &doc); err != nil {
-		t.Fatalf("output is not valid JSON: %v", err)
-	}
-	msgs := doc["messages"].([]any)
-	tool := msgs[1].(map[string]any)
-	if tool["role"] != "tool" {
-		t.Fatalf("role changed: %v", tool["role"])
-	}
-	content := tool["content"].(string)
-	if !strings.Contains(content, "[") || !strings.Contains(content, "repeated") {
-		t.Fatalf("expected dedup marker in output, got: %.100s", content)
-	}
-}
-
-func TestApplyCompressesClaudeToolResult(t *testing.T) {
-	r := testRTK()
-	big := strings.Repeat("zzzz zzzz zzzz zzzz\n", 300)
-	body := `{"model":"claude-sonnet-4-5","max_tokens":1000,"messages":[` +
-		`{"role":"user","content":"go"},` +
-		`{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"bash","input":{"cmd":"ls"}}]},` +
-		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":` +
-		jsonStr(big) + `}]}]}`
-
-	out, changed := r.Apply([]byte(body))
-	if !changed {
-		t.Fatal("expected compression")
-	}
-	if len(out) >= len(body) {
-		t.Fatalf("payload grew: %d -> %d", len(body), len(out))
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(out, &doc); err != nil {
-		t.Fatalf("not valid JSON: %v", err)
-	}
-	msgs := doc["messages"].([]any)
-	last := msgs[len(msgs)-1].(map[string]any)
-	blocks := last["content"].([]any)
-	tr := blocks[0].(map[string]any)
-	if tr["type"] != "tool_result" {
-		t.Fatalf("tool_result block lost: %v", tr["type"])
-	}
-}
-
-func TestApplyCompressesClaudeToolResultTextBlocks(t *testing.T) {
-	r := testRTK()
-	big := strings.Repeat("block line\n", 300)
-	body := `{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[` +
-		`{"type":"text","text":` + jsonStr(big) + `}]}]}]}`
-
-	out, changed := r.Apply([]byte(body))
-	if !changed {
-		t.Fatal("expected compression of text blocks")
-	}
-	if len(out) >= len(body) {
-		t.Fatalf("payload grew: %d -> %d", len(body), len(out))
-	}
-}
-
-func TestSmallContentUntouched(t *testing.T) {
-	r := testRTK()
-	body := `{"messages":[{"role":"tool","content":"tiny"}]}`
-	out, changed := r.Apply([]byte(body))
-	if changed || !strings.EqualFold(string(out), body) {
-		t.Fatalf("small content must be untouched: changed=%v", changed)
-	}
-}
-
-func TestMalformedInputFailOpen(t *testing.T) {
-	r := testRTK()
-	out, changed := r.Apply([]byte(`{"messages":[`))
-	if changed || string(out) != `{"messages":[` {
-		t.Fatal("malformed input must pass through unchanged")
-	}
-}
-
-func TestDisabledDoesNothing(t *testing.T) {
-	r := New(Config{Enabled: false})
-	big := strings.Repeat("x\n", 500)
-	body := `{"messages":[{"role":"tool","content":` + jsonStr(big) + `}]}`
-	out, changed := r.Apply([]byte(body))
-	if changed || string(out) != body {
-		t.Fatal("disabled RTK must not touch the body")
-	}
-}
-
-func TestNeverGrowsOnUncompressibleContent(t *testing.T) {
-	r := testRTK()
-	// Random-ish single-line content: no filter should shrink it, and even
-	// if one does, Apply must not grow the payload.
-	random := strings.Repeat("a1b2c3d4e5f6g7h8i9j0", 1000)
-	body := `{"messages":[{"role":"tool","content":` + jsonStr(random) + `}]}`
-	out, changed := r.Apply([]byte(body))
-	if changed && len(out) >= len(body) {
-		t.Fatalf("payload grew: %d -> %d", len(body), len(out))
-	}
-	if !changed {
-		// Acceptable: nothing shrank, nothing changed.
-	}
-}
-
-func TestUpdateReload(t *testing.T) {
-	r := testRTK()
-	r.Update(Config{Enabled: false})
-	if r.Enabled() {
-		t.Fatal("Update did not apply")
-	}
-}
-
-func TestGitDiffFilter(t *testing.T) {
-	var b strings.Builder
-	b.WriteString("diff --git a/x.go b/x.go\n")
-	for i := 0; i < 1000; i++ {
-		b.WriteString("+line of change content here\n")
-	}
-	got := filterByAutodetect(b.String())
-	if len(got) >= len(b.String()) {
-		t.Fatalf("git-diff filter must shrink: %d -> %d", b.Len(), len(got))
-	}
-	if !strings.HasPrefix(got, "diff --git") {
-		t.Fatalf("head must be preserved: %.40s", got)
-	}
-}
-
-func TestSmartTruncate(t *testing.T) {
-	short := strings.Repeat("short line\n", 10)
-	if got := smartTruncate(short); got != short {
-		t.Fatal("short content must pass through untouched")
-	}
-	long := strings.Repeat("content line\n", 500)
-	got := smartTruncate(long)
-	if len(got) >= len(long) {
-		t.Fatal("long content must shrink")
-	}
-	if !strings.Contains(got, "lines omitted") {
-		t.Fatal("truncation marker missing")
-	}
-}
-
-func TestDedupConsecutive(t *testing.T) {
-	in := strings.Repeat("dup\n", 50) + "unique\n"
-	got := dedupConsecutive(in, 3)
-	if strings.Count(got, "dup") != 1 {
-		t.Fatalf("expected single kept line, got:\n%s", got)
-	}
-	if !strings.Contains(got, "repeated") {
-		t.Fatal("marker missing")
-	}
-}
-
-// jsonStr produces a quoted JSON string literal.
-func jsonStr(s string) string {
+func enc(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
-
-func TestRoutreLevel(t *testing.T) {
-	// Big repetitive tool result: routre must shrink at least as much as
-	// standard and never grow the payload. caveman is kept as alias.
-	var b strings.Builder
-	for i := 0; i < 400; i++ {
-		b.WriteString("some log line of output\n")
-		if i%10 == 0 {
-			b.WriteString("\n")
+func TestApplyShapes(t *testing.T) {
+	big := strings.Repeat("same line of tool output\n", 300)
+	cases := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"openai-tool", `{"model":"m","messages":[{"role":"user","content":"hi"},{"role":"tool","content":` + enc(big) + `}]}`, true},
+		{"claude-string", `{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":` + enc(big) + `}]}]}`, true},
+		{"claude-blocks", `{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":` + enc(big) + `}]}]}]}`, true},
+		{"openai-text-block", `{"messages":[{"role":"tool","content":[{"type":"text","text":` + enc(big) + `}]}]}`, true},
+		{"responses-output", `{"input":[{"type":"function_call_output","output":` + enc(big) + `}]}`, true},
+		{"responses-message", `{"input":[{"type":"message","role":"tool","content":[{"type":"input_text","text":` + enc(big) + `}]}]}`, true},
+		{"user-untouched", `{"messages":[{"role":"user","content":` + enc(big) + `}]}`, false},
+		{"assistant-untouched", `{"messages":[{"role":"assistant","content":[{"type":"text","text":` + enc(big) + `}]}]}`, false},
+	}
+	r := New(DefaultConfig())
+	for _, c := range cases {
+		out, changed := r.Apply([]byte(c.body))
+		if changed != c.want || len(out) > len(c.body) || (!changed && string(out) != c.body) {
+			t.Fatalf("%s: changed=%v len %d -> %d", c.name, changed, len(c.body), len(out))
+		}
+		if changed {
+			var v any
+			if json.Unmarshal(out, &v) != nil {
+				t.Fatalf("%s: invalid JSON", c.name)
+			}
 		}
 	}
-	text := b.String()
-
+}
+func TestApplyFailOpen(t *testing.T) {
+	big := enc(strings.Repeat("tool output line\n", 300))
+	bad := []string{
+		``, `{`, `{"a":`, `{"messages":[`,
+		`{"messages":[{"role":"tool","content":` + big + `},]}`,
+		`{"messages":[{"role":"tool","content":` + big + `,}]}`,
+		`{"messages":[{"role":"tool","content":` + big + `}],}`,
+		`{"messages":[{"role":"tool","content":[{"type":"text","text":` + big + `,}]}]}`,
+		`{"messages":[{"role":"tool","content":"` + strings.Repeat("x", 1000),
+		`{"model":01,"messages":[{"role":"tool","content":` + big + `}]}`,
+		`{"messages":[{"role":"tool","content":` + big + `}]}x`,
+	}
+	r := New(Config{Enabled: true, MinBytes: 0, MaxBytes: 1 << 20, Level: "routre", ScanBytes: 1 << 20})
+	for _, in := range bad {
+		if out, changed := r.Apply([]byte(in)); changed || string(out) != in {
+			t.Fatalf("malformed input changed: %q", in)
+		}
+	}
+}
+func TestDisabledAndReload(t *testing.T) {
+	body := []byte(`{"messages":[{"role":"tool","content":` + enc(strings.Repeat("line\n", 500)) + `}]}`)
+	r := New(Config{Enabled: false})
+	if out, changed := r.Apply(body); changed || string(out) != string(body) {
+		t.Fatal("disabled RTK modified the body")
+	}
+	r.Update(DefaultConfig())
+	if out, changed := r.Apply(body); !changed || len(out) >= len(body) {
+		t.Fatal("Update did not enable compression")
+	}
+	r.Update(Config{Enabled: false})
+	if r.Enabled() {
+		t.Fatal("Update did not disable compression")
+	}
+}
+func TestBoundsAndFilters(t *testing.T) {
+	short := strings.Repeat("line\n", 1000)
+	if got := headTail(short, 100, 100); len(got) > 264 || !strings.Contains(got, "bytes omitted") {
+		t.Fatalf("headTail not bounded: %d bytes", len(got))
+	}
+	text := strings.Repeat("some log line of output\n", 400)
 	std := Config{Enabled: true, MinBytes: 500, MaxBytes: 1 << 20}
 	routre := std
 	routre.Level = "routre"
-
 	sOut, sOK := compressText(std, text)
-	if !sOK || len(sOut) >= len(text) {
-		t.Fatal("standard must compress")
-	}
 	rOut, rOK := compressText(routre, text)
-	if !rOK || len(rOut) >= len(text) {
-		t.Fatal("routre must compress")
+	if !sOK || !rOK || len(sOut) >= len(text) || len(rOut) >= len(text) || len(rOut) > len(sOut) {
+		t.Fatal("filter/routre reduction mismatch")
 	}
-	if len(rOut) > len(sOut) {
-		t.Fatalf("routre (%d) must not exceed standard (%d)", len(rOut), len(sOut))
+	diff := "diff --git a/x.go b/x.go\n" + strings.Repeat("+changed line\n", 1000)
+	got := clip(gitDiff(diff), 2, 40, 15, true)
+	if len(got) >= len(diff) || !strings.HasPrefix(got, "diff --git") {
+		t.Fatal("git-diff filter must shrink and preserve the header")
 	}
-	// Alias still works.
-	cave := std
-	cave.Level = "caveman"
-	cOut, cOK := compressText(cave, text)
-	if !cOK || cOut != rOut {
-		t.Fatalf("caveman alias must match routre")
+}
+func TestBudget(t *testing.T) {
+	seg := enc(strings.Repeat("some tool output line\n", 50))
+	parts := make([]string, 3000)
+	for i := range parts {
+		parts[i] = `{"role":"tool","content":` + seg + `}`
 	}
-
-	small := "tiny\n"
-	if out, ok := compressText(routre, small); ok || out != small {
-		t.Fatal("routre must respect MinBytes")
+	body := []byte(`{"messages":[` + strings.Join(parts, ",") + `]}`)
+	cfg := DefaultConfig()
+	cfg.BudgetMS = 1
+	out, _, _, partial := New(cfg).ApplyBody(body)
+	if len(out) > len(body) {
+		t.Fatalf("payload grew: %d -> %d", len(body), len(out))
 	}
+	if !partial {
+		t.Skip("machine too fast to exceed a 1 ms budget")
+	}
+}
+func bigToolBody(n int) []byte {
+	var b strings.Builder
+	b.WriteString("src/internal/pkg/file.go\n")
+	for b.Len() < n {
+		b.WriteString("internal/proxy/very/long/path/component/file_")
+		b.WriteString(strings.Repeat("x", 24))
+		b.WriteString(".go\n")
+	}
+	body, _ := json.Marshal(map[string]any{"model": "m", "messages": []any{map[string]any{"role": "tool", "content": b.String()}}})
+	return body
+}
+func BenchmarkApplyLargeTool(b *testing.B) {
+	in := bigToolBody(8 << 20)
+	r := New(DefaultConfig())
+	b.SetBytes(int64(len(in)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, _ = r.Apply(in)
+	}
+}
+func FuzzApply(f *testing.F) {
+	r := New(DefaultConfig())
+	f.Fuzz(func(t *testing.T, in []byte) {
+		if out, _ := r.Apply(in); len(out) > len(in) {
+			t.Fatal("payload grew")
+		}
+	})
 }

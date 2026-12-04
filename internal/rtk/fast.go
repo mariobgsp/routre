@@ -1,21 +1,42 @@
 package rtk
 
 import (
-	"strings"
-	"time"
-
+	"bytes"
 	"github.com/mariobgsp/routre/internal/jsonx"
+	"github.com/mariobgsp/routre/internal/tokenize"
+	"time"
 )
 
 type replacement struct {
 	start, end int
 	val        []byte
 }
+type fields struct {
+	typ, role              string
+	ts, te, cs, ce, os, oe int
+	hasText, hasContent    bool
+	hasOutput              bool
+}
 
-// ApplyBody compresses a request body by splicing only the rewritten tool
-// strings, instead of decoding the whole body into maps and re-marshalling it.
-// It reports whether anything changed, the estimated tokens saved, and whether
-// the time budget cut the walk short.
+func scan(in []byte, i int) (fields, bool) {
+	var f fields
+	_, ok := jsonx.Object(in, i, func(k []byte, vs, ve int) bool {
+		switch string(k) {
+		case "type":
+			f.typ, _, _ = jsonx.Unquote(in, vs)
+		case "role":
+			f.role, _, _ = jsonx.Unquote(in, vs)
+		case "text":
+			f.ts, f.te, f.hasText = vs, ve, true
+		case "content":
+			f.cs, f.ce, f.hasContent = vs, ve, true
+		case "output":
+			f.os, f.oe, f.hasOutput = vs, ve, true
+		}
+		return true
+	})
+	return f, ok
+}
 func (r *RTK) ApplyBody(in []byte) (out []byte, changed bool, saved int, partial bool) {
 	r.mu.RLock()
 	cfg := r.cfg
@@ -27,6 +48,7 @@ func (r *RTK) ApplyBody(in []byte) (out []byte, changed bool, saved int, partial
 	deadline := r.deadline(cfg)
 	over := func() bool { return !deadline.IsZero() && time.Now().After(deadline) }
 	scratch := make([]byte, 0, 1<<16)
+	bad := false
 	compress := func(vs, ve int) {
 		if ve-vs < 2 || in[vs] != '"' || over() {
 			partial = partial || over()
@@ -47,122 +69,89 @@ func (r *RTK) ApplyBody(in []byte) (out []byte, changed bool, saved int, partial
 			return
 		}
 		repl = append(repl, replacement{start: vs, end: ve, val: val})
-		saved += tokenizeEstimate(text) - tokenizeEstimate(cand)
+		saved += tokenize.EstimateFast(text) - tokenize.EstimateFast(cand)
 	}
-	var blocks func(start, end int, toolOnly bool)
-	blocks = func(start, end int, toolOnly bool) {
-		jsonx.Array(in, start, func(bs, be int) bool {
+	var blocks func(start, end int, toolOnly bool) bool
+	blocks = func(start, end int, toolOnly bool) bool {
+		_, ok := jsonx.Array(in, start, func(bs, be int) bool {
 			if over() {
 				partial = true
 				return false
 			}
-			var typ string
-			var ts, te, cs, ce int
-			hasText, hasContent := false, false
-			jsonx.Object(in, bs, func(k []byte, vs, ve int) bool {
-				switch string(k) {
-				case "type":
-					typ, _, _ = jsonx.Unquote(in, vs)
-				case "text":
-					ts, te, hasText = vs, ve, true
-				case "content":
-					cs, ce, hasContent = vs, ve, true
-				}
-				return true
-			})
-			switch typ {
+			f, ok := scan(in, bs)
+			if !ok {
+				bad = true
+				return false
+			}
+			switch f.typ {
 			case "tool_result":
-				if hasContent {
-					if in[cs] == '"' {
-						compress(cs, ce)
-					} else if in[cs] == '[' {
-						blocks(cs, ce, true)
+				if f.hasContent {
+					if in[f.cs] == '"' {
+						compress(f.cs, f.ce)
+					} else if in[f.cs] == '[' {
+						return blocks(f.cs, f.ce, true)
 					}
 				}
 			case "text", "input_text", "output_text":
-				if toolOnly && hasText && in[ts] == '"' {
-					compress(ts, te)
+				if toolOnly && f.hasText && in[f.ts] == '"' {
+					compress(f.ts, f.te)
 				}
 			}
 			return true
 		})
+		return ok && !bad
 	}
-	message := func(ms, me int) {
-		var role string
-		var cs, ce int
-		hasContent := false
-		jsonx.Object(in, ms, func(k []byte, vs, ve int) bool {
-			switch string(k) {
-			case "role":
-				role, _, _ = jsonx.Unquote(in, vs)
-			case "content":
-				cs, ce, hasContent = vs, ve, true
-			}
+	message := func(ms int, toolish bool) bool {
+		f, ok := scan(in, ms)
+		if !ok {
+			bad = true
+			return false
+		}
+		if !f.hasContent {
 			return true
-		})
-		if !hasContent {
-			return
 		}
-		if in[cs] == '"' {
-			if role == "tool" {
-				compress(cs, ce)
+		if in[f.cs] == '"' {
+			if toolish || f.role == "tool" {
+				compress(f.cs, f.ce)
 			}
-		} else if in[cs] == '[' {
-			blocks(cs, ce, role == "tool")
+		} else if in[f.cs] == '[' {
+			return blocks(f.cs, f.ce, toolish || f.role == "tool")
 		}
+		return true
 	}
-	item := func(is, ie int) {
-		var typ, role string
-		var cs, ce, os, oe int
-		hasContent, hasOutput := false, false
-		jsonx.Object(in, is, func(k []byte, vs, ve int) bool {
-			switch string(k) {
-			case "type":
-				typ, _, _ = jsonx.Unquote(in, vs)
-			case "role":
-				role, _, _ = jsonx.Unquote(in, vs)
-			case "content":
-				cs, ce, hasContent = vs, ve, true
-			case "output":
-				os, oe, hasOutput = vs, ve, true
-			}
-			return true
-		})
-		switch typ {
-		case "function_call_output":
-			if hasOutput && in[os] == '"' {
-				compress(os, oe)
-			}
-		case "message":
-			if role != "tool" && role != "function" && role != "developer" {
-				return
-			}
-			if !hasContent {
-				return
-			}
-			if in[cs] == '"' {
-				compress(cs, ce)
-			} else if in[cs] == '[' {
-				blocks(cs, ce, true)
-			}
-		}
-	}
-	_, ok := jsonx.Object(in, 0, func(k []byte, vs, ve int) bool {
+	end, ok := jsonx.Object(in, 0, func(k []byte, vs, ve int) bool {
 		switch string(k) {
 		case "messages":
-			jsonx.Array(in, vs, func(ms, me int) bool {
-				message(ms, me)
-				return !partial
-			})
+			if _, ok := jsonx.Array(in, vs, func(ms, me int) bool {
+				return message(ms, false) && !partial && !bad
+			}); !ok {
+				bad = true
+			}
 		case "input":
-			jsonx.Array(in, vs, func(is, ie int) bool {
-				item(is, ie)
-				return !partial
-			})
+			if _, ok := jsonx.Array(in, vs, func(is, ie int) bool {
+				f, ok := scan(in, is)
+				if !ok {
+					bad = true
+					return false
+				}
+				switch f.typ {
+				case "function_call_output":
+					if f.hasOutput && in[f.os] == '"' {
+						compress(f.os, f.oe)
+					}
+				case "message":
+					if f.role == "tool" || f.role == "function" || f.role == "developer" {
+						return message(is, true)
+					}
+				}
+				return true
+			}); !ok {
+				bad = true
+			}
 		}
-		return !partial
+		return !partial && !bad
 	})
-	if !ok || len(repl) == 0 {
+	if !ok || bad || (!partial && len(bytes.TrimSpace(in[end:])) != 0) || len(repl) == 0 {
 		return in, false, 0, partial
 	}
 	out = make([]byte, 0, len(in))
@@ -180,15 +169,4 @@ func (r *RTK) ApplyBody(in []byte) (out []byte, changed bool, saved int, partial
 		return in, false, 0, partial
 	}
 	return out, true, saved, partial
-}
-
-func tokenizeEstimate(s string) int {
-	if s == "" {
-		return 0
-	}
-	n := len(s)/4 + strings.Count(s, "\n")/2
-	if n < 1 {
-		n = 1
-	}
-	return n
 }

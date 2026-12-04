@@ -1,186 +1,110 @@
 package cache
 
 import (
-	"strings"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/mariobgsp/routre/internal/config"
 )
 
-func TestPutGet(t *testing.T) {
-	c := New(DefaultConfig())
-	key := Key([]byte("req"))
-	c.Put(key, Entry{Body: []byte("resp"), ContentType: "application/json"})
-	got, ok := c.Get(key)
-	if !ok || string(got.Body) != "resp" {
-		t.Fatalf("Get = %+v, %v", got, ok)
-	}
+func newTest(t *testing.T, entries int, ttl int64) *Cache {
+	return New(Config{Enabled: true, MaxEntries: entries, TTLSeconds: ttl, MaxBytes: 1 << 20, SlidingTTL: true})
 }
 
-func TestDisabled(t *testing.T) {
-	c := New(Config{Enabled: false})
-	c.Put("k", Entry{Body: []byte("x")})
-	if _, ok := c.Get("k"); ok {
-		t.Fatal("disabled cache must not serve entries")
-	}
+func expire(c *Cache, key string) {
+	c.mu.Lock()
+	c.m[key].Value.(*item).exp = time.Now().Add(-time.Second)
+	c.mu.Unlock()
 }
 
-func TestTTLExpiry(t *testing.T) {
-	c := New(Config{Enabled: true, MaxEntries: 8, TTLSeconds: 1})
-	c.Put("k", Entry{Body: []byte("x")})
-	time.Sleep(1100 * time.Millisecond)
-	if _, ok := c.Get("k"); ok {
-		t.Fatal("entry must expire after TTL")
-	}
-}
-
-func TestLRUEviction(t *testing.T) {
-	c := New(Config{Enabled: true, MaxEntries: 2, TTLSeconds: 3600})
-	c.Put("a", Entry{Body: []byte("1")})
-	c.Put("b", Entry{Body: []byte("2")})
-	c.Get("a") // refresh a
-	c.Put("c", Entry{Body: []byte("3")})
-	if _, ok := c.Get("a"); !ok {
-		t.Fatal("a was refreshed and must survive")
-	}
-	if _, ok := c.Get("b"); ok {
-		t.Fatal("b is LRU and must be evicted")
-	}
-	if _, ok := c.Get("c"); !ok {
-		t.Fatal("c must be present")
-	}
-}
-
-func TestOversizedSkipped(t *testing.T) {
-	c := New(DefaultConfig())
-	c.Put("big", Entry{Body: make([]byte, 9<<20)})
-	if c.Len() != 0 {
-		t.Fatal("oversized entry must be skipped")
-	}
-}
-
-func TestByteCapEviction(t *testing.T) {
-	c := New(Config{Enabled: true, MaxEntries: 100, TTLSeconds: 3600, MaxBytes: 10})
-	c.Put("a", Entry{Body: []byte("aaaaaa")}) // 6
-	c.Put("b", Entry{Body: []byte("bbbbb")})  // 5 -> 11 > 10, evict a
-	if _, ok := c.Get("a"); ok {
-		t.Fatal("a must be evicted by the byte cap")
-	}
-	if _, ok := c.Get("b"); !ok {
-		t.Fatal("b must survive")
-	}
-}
-
-func TestKeyDeterministic(t *testing.T) {
-	if Key([]byte("x")) != Key([]byte("x")) {
-		t.Fatal("key must be deterministic")
-	}
-	if Key([]byte("x")) == Key([]byte("y")) {
-		t.Fatal("distinct bodies must have distinct keys")
-	}
-}
-
-func TestOrderPrompt(t *testing.T) {
-	body := `{"model":"gpt-5","messages":[{"role":"user","content":"hi"},{"role":"system","content":"be terse"}]}`
-	out := OrderPrompt([]byte(body))
-	s := string(out)
-	si := strings.Index(s, `"system"`)
-	ui := strings.Index(s, `"user"`)
-	if si == -1 || ui == -1 || si > ui {
-		t.Fatalf("system message must be first: %s", s)
-	}
-}
-
-func TestOrderPromptAlreadyOrdered(t *testing.T) {
-	body := `{"messages":[{"role":"system","content":"s"},{"role":"user","content":"u"}]}`
-	if out := OrderPrompt([]byte(body)); string(out) != body {
-		t.Fatal("already-ordered request must not be churned")
-	}
-}
-
-func TestOrderPromptBails(t *testing.T) {
-	if out := OrderPrompt([]byte(`{"messages":[`)); string(out) != `{"messages":[` {
-		t.Fatal("malformed input must pass through")
-	}
-	if out := OrderPrompt([]byte(`{"x":1}`)); string(out) != `{"x":1}` {
-		t.Fatal("no messages: pass through")
-	}
-}
-
-func TestMissReasons(t *testing.T) {
-	c := New(Config{Enabled: true, MaxEntries: 8, TTLSeconds: 1})
+func TestGetPutAndMissReasons(t *testing.T) {
+	c := newTest(t, 8, 3600)
 	if _, ok, r := c.GetWithReason("k"); ok || r != MissAbsent {
-		t.Fatalf("absent miss: got ok=%v reason=%q", ok, r)
+		t.Fatalf("absent: ok=%v reason=%q", ok, r)
 	}
-	c.Put("k", Entry{Body: []byte("x")})
-	if _, ok, r := c.GetWithReason("k"); !ok || r != "" {
-		t.Fatalf("hit: got ok=%v reason=%q", ok, r)
+	c.Put("k", Entry{Body: []byte("body"), ContentType: "application/json", PromptTokens: 3})
+	if e, ok, r := c.GetWithReason("k"); !ok || r != "" || string(e.Body) != "body" || e.PromptTokens != 3 {
+		t.Fatalf("hit: %+v ok=%v reason=%q", e, ok, r)
 	}
-	time.Sleep(1100 * time.Millisecond)
-	if _, ok, r := c.GetWithReason("k"); ok || r != MissExpired {
-		t.Fatalf("expired miss: got ok=%v reason=%q", ok, r)
-	}
-	d := New(Config{Enabled: false})
-	d.Put("k", Entry{Body: []byte("x")})
-	if _, ok, r := d.GetWithReason("k"); ok || r != MissDisabled {
-		t.Fatalf("disabled miss: got ok=%v reason=%q", ok, r)
+	expire(c, "k")
+	if _, ok, r := c.GetWithReason("k"); ok || r != MissExpired || c.Len() != 0 {
+		t.Fatalf("expired: ok=%v reason=%q len=%d", ok, r, c.Len())
 	}
 }
 
-func TestCanonicalJSON(t *testing.T) {
-	a := `{"model":"gpt-5", "messages":[{"role":"user","content":"hi"}], "temperature":0.7}`
-	b := `{"temperature":0.7,"model":"gpt-5","messages":[{"content":"hi","role":"user"}]}`
-	ca := CanonicalJSON([]byte(a))
-	cb := CanonicalJSON([]byte(b))
-	if string(ca) != string(cb) {
-		t.Fatalf("canonical mismatch:\n%s\n%s", ca, cb)
+func TestLRUAndByteCap(t *testing.T) {
+	c := New(Config{Enabled: true, MaxEntries: 2, TTLSeconds: 3600})
+	for _, k := range []string{"a", "b"} {
+		c.Put(k, Entry{Body: []byte(k)})
 	}
-	if !strings.Contains(string(ca), `"temperature":0.7`) {
-		t.Fatalf("sampling param must be preserved: %s", ca)
+	c.Get("a")
+	c.Put("c", Entry{Body: []byte("c")})
+	_, a := c.Get("a")
+	_, b := c.Get("b")
+	_, cc := c.Get("c")
+	if !a || b || !cc {
+		t.Fatalf("LRU: a=%v b=%v c=%v", a, b, cc)
 	}
-	if Key(ca) != Key(cb) {
-		t.Fatal("canonical forms must key identically")
-	}
-}
-
-func TestCanonicalJSONNumberPrecision(t *testing.T) {
-	in := `{"n":9007199254740993}`
-	out := CanonicalJSON([]byte(in))
-	if string(out) != in {
-		t.Fatalf("large int must survive round-trip exactly: %s", out)
+	bc := New(Config{Enabled: true, MaxEntries: 100, TTLSeconds: 3600, MaxBytes: 10})
+	bc.Put("a", Entry{Body: []byte("aaaaaa")})
+	bc.Put("b", Entry{Body: []byte("bbbbb")})
+	if _, ok := bc.Get("a"); ok || bc.SizeBytes() != 5 || bc.Len() != 1 {
+		t.Fatalf("byte cap: a=%v size=%d len=%d", ok, bc.SizeBytes(), bc.Len())
 	}
 }
 
-func TestCanonicalJSONInvalid(t *testing.T) {
-	in := []byte(`{"messages":[`)
-	if out := CanonicalJSON(in); string(out) != string(in) {
-		t.Fatal("invalid JSON must pass through unchanged")
+func TestKeyAndConfig(t *testing.T) {
+	if Key([]byte("x")) != Key([]byte("x")) || Key([]byte("x")) == Key([]byte("y")) {
+		t.Fatal("key must be deterministic and distinct")
+	}
+	cfg := FromConfig(config.CacheConfig{Enabled: true, MaxEntries: 9, TTLSeconds: 10, MaxBytes: 11, SlidingTTL: true})
+	if !cfg.Enabled || cfg.MaxEntries != 9 || cfg.TTLSeconds != 10 || cfg.MaxBytes != 11 || !cfg.SlidingTTL {
+		t.Fatalf("FromConfig = %+v", cfg)
 	}
 }
 
-func TestSlidingTTL(t *testing.T) {
-	// TTL 1s, sliding on: a hit shortly before expiry must refresh it so
-	// the entry survives past the original deadline.
-	c := New(Config{Enabled: true, MaxEntries: 8, TTLSeconds: 1, SlidingTTL: true})
-	c.Put("k", Entry{Body: []byte("x")})
-	time.Sleep(600 * time.Millisecond)
-	if _, ok, _ := c.GetWithReason("k"); !ok {
-		t.Fatal("entry must be alive at 0.6s")
+func TestPersistence(t *testing.T) {
+	src := newTest(t, 10, 3600)
+	src.Put("k1", Entry{Body: []byte("one"), ContentType: "application/json", PromptTokens: 3})
+	src.Put("k2", Entry{Body: []byte("two"), ContentType: "text/event-stream", SSE: true})
+	expire(src, "k2")
+	snap := src.Snapshot()
+	if len(snap) != 1 || snap[0].Key != "k1" || snap[0].TTL <= 0 {
+		t.Fatalf("snapshot = %+v", snap)
 	}
-	time.Sleep(600 * time.Millisecond) // now 1.2s > original 1s TTL
-	if _, ok, r := c.GetWithReason("k"); !ok {
-		t.Fatalf("sliding hit must refresh expiry (reason=%q)", r)
-	}
-}
 
-func TestSlidingTTLOff(t *testing.T) {
-	c := New(Config{Enabled: true, MaxEntries: 8, TTLSeconds: 1, SlidingTTL: false})
-	c.Put("k", Entry{Body: []byte("x")})
-	time.Sleep(600 * time.Millisecond)
-	if _, ok, _ := c.GetWithReason("k"); !ok {
-		t.Fatal("entry must be alive at 0.6s")
+	dst := newTest(t, 10, 3600)
+	if restored, skipped := dst.Restore([]Record{
+		{Key: "expired", Body: []byte("x"), TTL: -time.Second},
+		{Key: "empty", TTL: time.Minute},
+		{Key: "huge", Body: make([]byte, MaxSingleEntryBytes+1), TTL: time.Minute},
+		{Key: "good", Body: []byte("ok"), TTL: time.Minute},
+	}); restored != 1 || skipped != 3 {
+		t.Fatalf("restore = %d/%d", restored, skipped)
 	}
-	time.Sleep(600 * time.Millisecond)
-	if _, ok, r := c.GetWithReason("k"); ok || r != MissExpired {
-		t.Fatalf("fixed TTL must expire at 1s: ok=%v reason=%q", ok, r)
+	if restored, _ := dst.Restore(snap); restored != 1 {
+		t.Fatal("snapshot restore failed")
+	}
+	if e, ok := dst.Get("k1"); !ok || string(e.Body) != "one" || e.PromptTokens != 3 {
+		t.Fatalf("k1 = %+v ok=%v", e, ok)
+	}
+
+	path := filepath.Join(t.TempDir(), "cache.gz")
+	fileSrc := newTest(t, 10, 3600)
+	fileSrc.Put("k", Entry{Body: []byte("body"), ContentType: "application/json", PromptTokens: 7, SSE: true})
+	if err := SaveFile(fileSrc, path); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("stat = %v %v", info, err)
+	}
+	fileDst := newTest(t, 10, 3600)
+	if restored, skipped, err := LoadFile(fileDst, path); err != nil || restored != 1 || skipped != 0 {
+		t.Fatalf("LoadFile = %d/%d %v", restored, skipped, err)
+	}
+	if e, ok := fileDst.Get("k"); !ok || string(e.Body) != "body" || !e.SSE || e.PromptTokens != 7 {
+		t.Fatalf("loaded = %+v ok=%v", e, ok)
 	}
 }

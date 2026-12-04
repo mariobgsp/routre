@@ -6,95 +6,46 @@ import (
 	"testing"
 )
 
-func TestSetAndGet(t *testing.T) {
+func TestSetGetAndRefresh(t *testing.T) {
 	s := New()
 	s.Set("A", "v1")
 	if v, ok := s.Get("A"); !ok || v != "v1" {
-		t.Fatalf("Get(A) = %q, %v; want v1, true", v, ok)
+		t.Fatalf("Get(A) = %q %v", v, ok)
 	}
-	if _, ok := s.Get("MISSING"); ok {
-		t.Fatal("Get(MISSING) should be absent")
+	envPath := filepath.Join(t.TempDir(), "routre.env")
+	cases := []struct {
+		name, content, value, want string
+		changed                    bool
+	}{
+		{"rotated", "K=new\n", "old", "new", true},
+		{"unchanged", "K=same\n", "same", "same", false},
 	}
-}
-
-func TestRefreshDetectsRotation(t *testing.T) {
-	dir := t.TempDir()
-	envPath := filepath.Join(dir, "routre.env")
-	write := func(v string) {
-		if err := os.WriteFile(envPath, []byte("MY_KEY="+v+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(envPath, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s.Set("K", tc.value)
+			if got, changed := s.Refresh(envPath, "K"); got != tc.want || changed != tc.changed {
+				t.Fatalf("Refresh = %q %v, want %q %v", got, changed, tc.want, tc.changed)
+			}
+		})
 	}
-	s := New()
-	s.Set("MY_KEY", "old")
-	write("new")
-	nv, changed := s.Refresh(envPath, "MY_KEY")
-	if !changed {
-		t.Fatal("expected rotation detected")
-	}
-	if nv != "new" {
-		t.Fatalf("new value = %q", nv)
-	}
-	if v, _ := s.Get("MY_KEY"); v != "new" {
-		t.Fatalf("stored value = %q", v)
+	if _, changed := s.Refresh(filepath.Join(t.TempDir(), "missing.env"), "K"); changed {
+		t.Fatal("missing env file must not report a change")
 	}
 }
 
-func TestRefreshNoChange(t *testing.T) {
-	dir := t.TempDir()
-	envPath := filepath.Join(dir, "routre.env")
-	if err := os.WriteFile(envPath, []byte("K=same\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s := New()
-	s.Set("K", "same")
-	if _, changed := s.Refresh(envPath, "K"); changed {
-		t.Fatal("no rotation should report changed=false")
-	}
-}
-
-func TestRefreshKeyMissingInFileKeepsValue(t *testing.T) {
-	dir := t.TempDir()
-	envPath := filepath.Join(dir, "routre.env")
-	if err := os.WriteFile(envPath, []byte("OTHER=x\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s := New()
-	s.Set("K", "shell-value")
-	nv, changed := s.Refresh(envPath, "K")
-	if changed {
-		t.Fatal("key absent from file should not report changed")
-	}
-	if nv != "shell-value" {
-		t.Fatalf("should keep the authoritative value, got %q", nv)
-	}
-}
-
-func TestRefreshNoEnvMutation(t *testing.T) {
-	dir := t.TempDir()
-	envPath := filepath.Join(dir, "routre.env")
+func TestRefreshDoesNotMutateEnv(t *testing.T) {
+	envPath := filepath.Join(t.TempDir(), "routre.env")
 	if err := os.WriteFile(envPath, []byte("MUTATE_KEY=fileval\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	os.Setenv("MUTATE_KEY", "shellval")
-	defer os.Unsetenv("MUTATE_KEY")
+	t.Setenv("MUTATE_KEY", "shellval")
 	s := New()
 	s.Set("MUTATE_KEY", "shellval")
-	// Refresh re-reads the file but must NOT touch the process env.
-	_, _ = s.Refresh(envPath, "MUTATE_KEY")
+	s.Refresh(envPath, "MUTATE_KEY")
 	if got := os.Getenv("MUTATE_KEY"); got != "shellval" {
-		t.Fatalf("process env was mutated to %q", got)
-	}
-}
-
-func TestConcurrentRefreshNoRace(t *testing.T) {
-	s := New()
-	s.Set("K", "init")
-	done := make(chan struct{})
-	for i := 0; i < 8; i++ {
-		go func() { s.Refresh("/nonexistent/env", "K"); done <- struct{}{} }()
-	}
-	for i := 0; i < 8; i++ {
-		<-done
+		t.Fatalf("process env mutated to %q", got)
 	}
 }

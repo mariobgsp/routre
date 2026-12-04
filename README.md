@@ -208,25 +208,26 @@ The single place these numbers live. Each row states how to reproduce it.
 
 | Metric | Result | Reproduce | Target |
 | --- | --- | --- | --- |
-| RTK tool-token reduction | **94.8%** aggregate, **93.3%** worst payload (at the shipped `routre` level; `level: standard` measures ≈ 91%) | `make bench` | ≥ 90% (bench-gated) |
+| RTK tool-token reduction | **94.8%** aggregate, **93.5%** worst payload (at the shipped `routre` level; `level: standard` measures ≈ 91%) | `make bench` | ≥ 90% (bench-gated) |
 | Idle RSS | **12.6 MiB** | `./scripts/measure-ram.sh` | ≤ 100 MiB |
 | Binary size | **10.9 MiB** | `CGO_ENABLED=0` build with `-s -w` | small |
-| Gateway-added latency (1 MiB body) | **~26 ms p50** | `go test ./internal/proxy -bench=GatewayAddedLatency` | small |
+| Gateway-added latency (1 MiB body) | **~12 ms p50 / ~15 ms p99** — **~120x** faster than the original 1474 ms decode path | `make latency` | small |
 | Model catalog | **509 models** | count the `models` arrays in [`config.all.json`](config.all.json) | — |
 
 > Bench and footprint figures are toolchain- and machine-dependent. The above
-> were re-measured on go1.27.1 linux/amd64; an earlier toolchain measured
+> were re-measured on go1.27.4 linux/amd64; an earlier toolchain measured
 > ~10 MiB idle / 10.6 MiB binary. `./scripts/measure-ram.sh` reproduces the
 > footprint numbers (it needs `bc` on PATH — an `awk` one-liner would do).
 
 ## Project layout
 
 ```text
-main.go, bench.go, setup.go, start.go, stop.go, list.go, logs.go, models.go, update.go
+main.go, serve.go, daemon.go, client.go, admin.go, setup.go, models.go
 internal/proxy/          HTTP gateway, SSE relay, /ui dashboard, failover runner
 internal/router/         tiers, failover, cooldowns
-internal/rtk/            token compression (11 filters)
+internal/rtk/            token compression (rule-based splice)
 internal/cache/          exact-match LRU
+internal/jsonx/          zero-allocation JSON span scanner
 internal/proxy/dialect/  cross-dialect SSE translation
 tests/                   binary-level e2e suite (drives the real `routre serve`)
 ```
@@ -237,6 +238,7 @@ See [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#project-layout) for the full map
 
 ```bash
 make build test bench    # build, run all tests, gate the 90% RTK claim
+make latency             # assert the 1 MiB p50 is >=100x better than 1473.9 ms
 go test ./tests -v       # binary-level e2e suite only
 ```
 

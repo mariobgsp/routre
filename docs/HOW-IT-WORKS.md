@@ -34,8 +34,8 @@ For install/quickstart see the [README](../README.md).
 | Step | What happens | Where in code |
 |------|--------------|---------------|
 | **1 — Format detect** | `OpenAI / Anthropic / Responses API` detected from path + body; `/v1/responses` → OpenAI translation | `internal/proxy/dialect/` |
-| **2 — RTK** | 11 heuristic filters on `tool_result` bodies — ≥90% fewer tokens, fail-open, no LM, 500 B–10 MiB window | `internal/rtk/` |
-| **3 — Cache** | SHA-256 of canonical JSON (post-RTK) → LRU hit/miss; streaming & JSON never cross; `shape_mismatch` tracked | `internal/cache/` |
+| **2 — RTK** | rule-based dedup + head/tail clipping on `tool_result` bodies — ≥90% fewer tokens, fail-open, no LM, 500 B–10 MiB window | `internal/rtk/` |
+| **3 — Cache** | SHA-256 of the exact post-RTK bytes → LRU hit/miss; streaming & JSON never cross; `shape_mismatch` tracked | `internal/cache/` |
 | **4 — Router** | Tiered `subscription → cheap → free`, per-provider cooldown `2s→5m`, `Retry-After` honored, `forward_unknown` | `internal/router/` |
 | **5 — candidateRunner** | 1× immediate connection-level retry + 1 free auth-refresh on 401/403 + `Emitted` guard; failover budget up to 30 s per candidate, bounded by the 30 s request budget while providers remain | `internal/proxy/runner.go` |
 | **6 — Dialect** | OpenAI ↔ Anthropic ↔ Gemini SSE state machine, flushed frame-by-frame, no buffering | `internal/proxy/dialect/` |
@@ -43,8 +43,9 @@ For install/quickstart see the [README](../README.md).
 
 > **Observability** (left out of the hot path): per-phase
 > `dial_ms / headers_ms / ttfb_ms / total_ms` → JSONL, `GET /metrics`
-> (Prometheus), `routre doctor` + `probe`. **Footprint**: 10.9 MiB binary,
-> 12.6 MiB idle RSS, ~26 ms p50 added on a 1 MiB tool-heavy body.
+> (Prometheus), `routre doctor`. **Footprint**: 10.9 MiB binary,
+> 12.6 MiB idle RSS, ~12 ms p50 added on a 1 MiB tool-heavy body
+> (~120x better than the original 1474 ms decode-everything path).
 
 ---
 
@@ -190,15 +191,12 @@ Three layers, cheapest first:
 
 Heuristic compression of `tool_result` content — no local LM, no network calls:
 
-| Filter | Rule |
+| Shape | Rule |
 | --- | --- |
 | git-diff | 10 changed lines/hunk cap + 80/30 head/tail trim |
-| git-log | dedup + 50/15 trim |
-| grep | dedup + 80/40 trim |
-| tree / ls / find / git-status | dedup |
-| build-output | dedup + 50/25 trim |
-| read-numbered / search-list | dedup |
-| smart-truncate (fallback) | head 120 / tail 60 |
+| everything else | dedup runs of identical lines, then 80/40 head/tail trim |
+| `routre` level | drop blank lines, dedup runs of ≥2, then 40/15 trim |
+| `standard` level | dedup runs of ≥3, then 120/60 trim |
 
 Safety contract: **fail-open** (malformed JSON passes through), **never grows** a
 payload, 500 B–10 MiB window, per-request safe. Work is additionally bounded:
@@ -207,10 +205,10 @@ head+tail before the filters run, and `rtk.budget_ms` (default 150 ms) stops
 compressing further segments once the budget is spent — what was compressed
 stays compressed, so the result is still valid and never larger. The `bench`
 command measures reduction on 5 realistic tool-heavy payloads and gates **both
-the aggregate (94.8%) and the worst per-payload (93.3%)** at ≥90% on the
+the aggregate (94.8%) and the worst per-payload (93.5%)** at ≥90% on the
 shipped `routre` level (`level: standard` measures ≈ 91%).
 
-Internals: autodetect `tool_result` kind → matched filter → fail-open guard.
+Internals: a JSON span scanner rewrites only tool-result string values, in place; every rewrite is kept only when it is strictly smaller.
 
 ---
 
@@ -226,14 +224,14 @@ Internals: autodetect `tool_result` kind → matched filter → fail-open guard.
   byte-identical, so tool-call ids, `finish_reason` and `[DONE]` stay
   self-consistent by construction. Mid-stream aborts are never cached. Streaming
   and non-streaming entries share one key space but never cross.
-- Optional `prefix_order` moves system messages first for stable keys and stable
-  upstream prompt-cache prefixes.
 - Optional `prompt_cache` (Anthropic outbound only) injects
   `cache_control {type:"ephemeral"}` breakpoints on the system prefix and last
   message, so repeat agentic prefixes are billed at the cache-read rate. Off by
   default; strictly additive.
-- Cache keys use a canonical JSON round-trip (sorted keys, stable numbers, `<` `>`
-  `&` left literal so a JS client's body never grows), versioned `v2:`.
+- Cache keys hash the exact post-RTK bytes, versioned `v3:`. Dropping the
+  canonical-JSON round-trip removed a full 1 MiB decode + marshal (and its
+  allocations) from every request; the same bytes that reach the upstream are
+  the bytes that are keyed.
 - Cache hits record their token savings in the ledger — credited with the
   **upstream-reported** prompt token count stored on the cached response, so the
   ledger matches the provider's billing numbers.
@@ -361,7 +359,7 @@ Measured on this machine:
 | Idle RSS (`scripts/measure-ram.sh`) | **12.6 MiB** | ≤ 100 MiB |
 | Peak RSS under live opencode load (3 sessions) | 12.9 MiB | ≤ 200 MiB hard cap |
 | Binary size (`CGO_ENABLED=0`, `-s -w`) | **10.9 MiB** | small |
-| Gateway-added latency (1 MiB body) | ~26 ms p50 / ~28 ms p99 | small |
+| Gateway-added latency (1 MiB body) | **~12 ms p50 / ~15 ms p99** | small |
 
 Measured on go1.27.1 linux/amd64. Bench and footprint track the toolchain, so
 an earlier one reported ~10 MiB idle / 10.6 MiB binary; the raw captures live in
@@ -380,22 +378,21 @@ ROUTRE_ASSERT_LATENCY=1 go test ./internal/proxy -run=^$ -bench=GatewayAddedLate
 ## Project layout
 
 ```text
-main.go                  CLI dispatch + serve (gateway boot)
-bench.go                 RTK benchmark + 90% gate
+main.go                  CLI dispatch
+serve.go                 serve/check/doctor + persistence
+daemon.go                start/stop/restart (systemd/launchd/detached)
+client.go                list/logs clients
+admin.go                 bench + update drivers
 setup.go                 interactive setup wizard
-start.go / stop.go       daemon lifecycle (systemd/launchd/detached)
-list.go                  providers + per-agent token/cost ledger
-logs.go                  per-request log tail
-models.go                `models sync/diff` — on-demand discovery + `--prune`
-update.go                `update` subcommand (self-update driver)
+models.go                `models sync/diff` — discovery + `--prune`
 install.sh               curl installer (latest release → ~/.local/bin)
 internal/update/         release discovery, checksums, atomic replace
 internal/config/         JSON config + routre.env + SIGHUP reload
 internal/router/         tiers, failover, cooldowns (exponential backoff)
-internal/rtk/            token compression (11 filters + autodetect)
-internal/cache/          exact-match LRU + prefix ordering
-internal/proxy/          HTTP gateway, SSE relay, key injection, /ui dashboard,
-                         candidateRunner (retry/refresh/Emitted), per-phase Phases
+internal/rtk/            token compression (span splice + dedup/clip)
+internal/cache/          exact-match LRU
+internal/proxy/          HTTP gateway, SSE relay, failover, /ui dashboard
+internal/jsonx/          zero-allocation JSON span scanner (request hot path)
 internal/proxy/dialect/  cross-dialect SSE state machine (OpenAI ↔ Anthropic ↔ Gemini)
 internal/proxy/failures/ shared failure.Outcome shape + render helpers
 internal/usage/          token/cost ledger (persisted to ~/.routre/)

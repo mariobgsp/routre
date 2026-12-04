@@ -1,24 +1,18 @@
-// Package jsonx is a small zero-allocation JSON scanner for the request hot
-// path. It finds top-level fields and value spans without building a document,
-// which is what encoding/json's map decode costs most on a 1 MiB body.
 package jsonx
 
-import "bytes"
+import (
+	"bytes"
+	"encoding/json"
+	"unicode/utf16"
+	"unicode/utf8"
+)
 
 func ws(b []byte, i int) int {
-	for i < len(b) {
-		switch b[i] {
-		case ' ', '\t', '\n', '\r':
-			i++
-		default:
-			return i
-		}
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+		i++
 	}
 	return i
 }
-
-// str returns the contents of the JSON string starting at i (b[i] must be '"'),
-// exclusive of the quotes, plus the index just past the closing quote.
 func str(b []byte, i int) (int, int, int, bool) {
 	if i >= len(b) || b[i] != '"' {
 		return 0, 0, i, false
@@ -40,9 +34,11 @@ func str(b []byte, i int) (int, int, int, bool) {
 		j = at + 1
 	}
 }
-
-// Skip returns the index just past the JSON value starting at i.
-func Skip(b []byte, i int) (int, bool) {
+func Skip(b []byte, i int) (int, bool) { return skip(b, i, 0) }
+func skip(b []byte, i, depth int) (int, bool) {
+	if depth > 512 {
+		return i, false
+	}
 	i = ws(b, i)
 	if i >= len(b) {
 		return i, false
@@ -51,122 +47,96 @@ func Skip(b []byte, i int) (int, bool) {
 	case '"':
 		_, _, n, ok := str(b, i)
 		return n, ok
-	case '{', '[':
-		depth := 0
-		for i < len(b) {
-			switch b[i] {
-			case '"':
-				_, _, n, ok := str(b, i)
-				if !ok {
-					return i, false
-				}
-				i = n
-				continue
-			case '{', '[':
-				depth++
-			case '}', ']':
-				depth--
-				if depth == 0 {
-					return i + 1, true
-				}
-			}
-			i++
-		}
-		return i, false
+	case '{':
+		return walk(b, i, '{', '}', depth+1, func([]byte, int, int) bool { return true })
+	case '[':
+		return walk(b, i, '[', ']', depth+1, func([]byte, int, int) bool { return true })
 	default:
-		for i < len(b) {
-			switch b[i] {
-			case ',', '}', ']', ' ', '\t', '\n', '\r':
-				return i, true
+		start := i
+		for i < len(b) && b[i] != ',' && b[i] != '}' && b[i] != ']' && b[i] != ' ' && b[i] != '\t' && b[i] != '\n' && b[i] != '\r' {
+			i++
+		}
+		return i, json.Valid(b[start:i])
+	}
+}
+func walk(b []byte, i int, open, close byte, depth int, fn func(key []byte, vs, ve int) bool) (int, bool) {
+	i = ws(b, i)
+	if i >= len(b) || b[i] != open {
+		return i, false
+	}
+	i++
+	for {
+		i = ws(b, i)
+		if i >= len(b) {
+			return i, false
+		}
+		if b[i] == close {
+			return i + 1, true
+		}
+		var key []byte
+		if open == '{' {
+			ks, ke, n, ok := str(b, i)
+			if !ok {
+				return i, false
 			}
-			i++
+			key = b[ks:ke]
+			i = ws(b, n)
+			if i >= len(b) || b[i] != ':' {
+				return i, false
+			}
+			i = ws(b, i+1)
 		}
-		return i, true
+		vs := i
+		ve, ok := skip(b, i, depth)
+		if !ok || !fn(key, vs, ve) {
+			return ve, ok
+		}
+		i = ws(b, ve)
+		if i < len(b) && b[i] == ',' {
+			i = ws(b, i+1)
+			if i >= len(b) || b[i] == close {
+				return i, false
+			}
+			continue
+		}
+		if i < len(b) && b[i] == close {
+			return i + 1, true
+		}
+		return i, false
 	}
 }
-
-// Object walks the object at i, calling fn for each key with its raw value
-// span. Keys are passed raw (JSON escapes intact); comparing them to ASCII
-// literals is exact for every key this gateway looks at. Returning false from
-// fn stops the walk but keeps the parse result.
 func Object(b []byte, i int, fn func(key []byte, vs, ve int) bool) (int, bool) {
-	i = ws(b, i)
-	if i >= len(b) || b[i] != '{' {
-		return i, false
-	}
-	i++
-	for {
-		i = ws(b, i)
-		if i >= len(b) {
-			return i, false
-		}
-		if b[i] == '}' {
-			return i + 1, true
-		}
-		ks, ke, n, ok := str(b, i)
-		if !ok {
-			return i, false
-		}
-		i = ws(b, n)
-		if i >= len(b) || b[i] != ':' {
-			return i, false
-		}
-		i = ws(b, i+1)
-		vs := i
-		ve, ok := Skip(b, i)
-		if !ok || !fn(b[ks:ke], vs, ve) {
-			return ve, ok
-		}
-		i = ws(b, ve)
-		if i < len(b) && b[i] == ',' {
-			i++
-			continue
-		}
-		if i < len(b) && b[i] == '}' {
-			return i + 1, true
-		}
-		return i, false
-	}
+	return walk(b, i, '{', '}', 0, fn)
 }
-
-// Array walks the array at i, calling fn for each element's raw value span.
 func Array(b []byte, i int, fn func(vs, ve int) bool) (int, bool) {
-	i = ws(b, i)
-	if i >= len(b) || b[i] != '[' {
-		return i, false
+	return walk(b, i, '[', ']', 0, func(_ []byte, vs, ve int) bool { return fn(vs, ve) })
+}
+func hex4(b []byte, i int) (rune, bool) {
+	if i+4 > len(b) {
+		return 0, false
 	}
-	i++
-	for {
-		i = ws(b, i)
-		if i >= len(b) {
-			return i, false
+	var r rune
+	for k := i; k < i+4; k++ {
+		c := b[k]
+		var d byte
+		switch {
+		case c >= '0' && c <= '9':
+			d = c - '0'
+		case c >= 'a' && c <= 'f':
+			d = c - 'a' + 10
+		case c >= 'A' && c <= 'F':
+			d = c - 'A' + 10
+		default:
+			return 0, false
 		}
-		if b[i] == ']' {
-			return i + 1, true
-		}
-		vs := i
-		ve, ok := Skip(b, i)
-		if !ok || !fn(vs, ve) {
-			return ve, ok
-		}
-		i = ws(b, ve)
-		if i < len(b) && b[i] == ',' {
-			i++
-			continue
-		}
-		if i < len(b) && b[i] == ']' {
-			return i + 1, true
-		}
-		return i, false
+		r = r<<4 | rune(d)
 	}
+	return r, true
 }
 
-// Unescape appends the decoded contents of a raw JSON string (quotes already
-// stripped) to dst.
+var unesc = [256]byte{'"': '"', '\\': '\\', '/': '/', 'n': '\n', 't': '\t', 'r': '\r', 'b': '\b', 'f': '\f'}
+
 func Unescape(raw []byte, dst []byte) []byte {
-	if cap(dst) < len(raw) {
-		dst = make([]byte, 0, len(raw))
-	}
 	dst = dst[:0]
 	for i := 0; i < len(raw); {
 		j := bytes.IndexByte(raw[i:], '\\')
@@ -179,50 +149,32 @@ func Unescape(raw []byte, dst []byte) []byte {
 			return append(dst, raw[i:]...)
 		}
 		i++
-		switch raw[i] {
-		case '"', '\\', '/':
-			dst = append(dst, raw[i])
-		case 'n':
-			dst = append(dst, '\n')
-		case 't':
-			dst = append(dst, '\t')
-		case 'r':
-			dst = append(dst, '\r')
-		case 'b':
-			dst = append(dst, '\b')
-		case 'f':
-			dst = append(dst, '\f')
-		case 'u':
-			if i+4 < len(raw) {
-				var r rune
-				ok := true
-				for k := i + 1; k <= i+4; k++ {
-					r <<= 4
-					switch c := raw[k]; {
-					case c >= '0' && c <= '9':
-						r |= rune(c - '0')
-					case c >= 'a' && c <= 'f':
-						r |= rune(c-'a') + 10
-					case c >= 'A' && c <= 'F':
-						r |= rune(c-'A') + 10
-					default:
-						ok = false
-					}
-				}
-				if ok {
-					dst = append(dst, string(r)...)
-				}
+		if raw[i] == 'u' {
+			r, ok := hex4(raw, i+1)
+			if !ok {
+				dst = utf8.AppendRune(dst, utf8.RuneError)
+			} else {
 				i += 4
+				if r >= 0xD800 && r <= 0xDBFF && i+6 < len(raw) && raw[i+1] == '\\' && raw[i+2] == 'u' {
+					if r2, ok2 := hex4(raw, i+3); ok2 && r2 >= 0xDC00 && r2 <= 0xDFFF {
+						dst = utf8.AppendRune(dst, utf16.DecodeRune(r, r2))
+						i += 6
+					} else {
+						dst = utf8.AppendRune(dst, r)
+					}
+				} else {
+					dst = utf8.AppendRune(dst, r)
+				}
 			}
-		default:
+		} else if c := unesc[raw[i]]; c != 0 {
+			dst = append(dst, c)
+		} else {
 			dst = append(dst, raw[i])
 		}
 		i++
 	}
 	return dst
 }
-
-// Unquote decodes one raw JSON string value including its quotes.
 func Unquote(b []byte, i int) (string, int, bool) {
 	s, e, n, ok := str(b, i)
 	if !ok {
@@ -231,70 +183,46 @@ func Unquote(b []byte, i int) (string, int, bool) {
 	return string(Unescape(b[s:e], nil)), n, true
 }
 
-// AppendString appends s as a JSON string literal.
+var esc = [256]string{'"': `\"`, '\\': `\\`, '\n': `\n`, '\r': `\r`, '\t': `\t`}
+
 func AppendString(dst []byte, s string) []byte {
 	dst = append(dst, '"')
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		switch c {
-		case '"', '\\':
-			dst = append(dst, '\\', c)
-		case '\n':
-			dst = append(dst, '\\', 'n')
-		case '\r':
-			dst = append(dst, '\\', 'r')
-		case '\t':
-			dst = append(dst, '\\', 't')
-		default:
-			if c < 0x20 {
-				const hex = "0123456789abcdef"
-				dst = append(dst, '\\', 'u', '0', '0', hex[c>>4], hex[c&15])
-			} else {
-				dst = append(dst, c)
-			}
+		if e := esc[c]; e != "" {
+			dst = append(dst, e...)
+		} else if c < 0x20 {
+			const h = "0123456789abcdef"
+			dst = append(dst, '\\', 'u', '0', '0', h[c>>4], h[c&15])
+		} else {
+			dst = append(dst, c)
 		}
 	}
 	return append(dst, '"')
 }
-
-// Field returns the raw value span of a top-level object field.
 func Field(b []byte, key string) (int, int, bool) {
-	var vs, ve int
-	found := false
-	_, ok := Object(b, 0, func(k []byte, s, e int) bool {
-		if string(k) == key {
-			vs, ve, found = s, e, true
-			return false
+	vs, ve, ok := 0, 0, false
+	Object(b, 0, func(k []byte, s, e int) bool {
+		if ok = string(k) == key; ok {
+			vs, ve = s, e
 		}
-		return true
+		return !ok
 	})
-	return vs, ve, ok && found
+	return vs, ve, ok
 }
-
-// StringField returns a decoded top-level string field.
 func StringField(b []byte, key string) string {
 	vs, _, ok := Field(b, key)
 	if !ok || vs >= len(b) || b[vs] != '"' {
 		return ""
 	}
-	s, _, ok := Unquote(b, vs)
-	if !ok {
-		return ""
-	}
+	s, _, _ := Unquote(b, vs)
 	return s
 }
-
-// Model returns the requested model from a request body, or "".
 func Model(b []byte) string { return StringField(b, "model") }
-
-// Stream reports whether a top-level "stream" field is true.
 func Stream(b []byte) bool {
 	if bytes.IndexByte(b, '"') < 0 || !bytes.Contains(b, []byte(`"stream"`)) {
 		return false
 	}
 	vs, ve, ok := Field(b, "stream")
-	if !ok {
-		return false
-	}
-	return bytes.Equal(bytes.TrimSpace(b[vs:ve]), []byte("true"))
+	return ok && bytes.Equal(bytes.TrimSpace(b[vs:ve]), []byte("true"))
 }

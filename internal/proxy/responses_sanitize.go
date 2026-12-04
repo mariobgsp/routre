@@ -1,9 +1,3 @@
-// Package proxy — Responses sanitizer for provider drift.
-//
-// OpenCode validates caller-bound Responses state (reasoning
-// encrypted_content, previous_response_id). Pi replays those across turns;
-// the upstream then rejects with 400 invalid_request_error and routre
-// surfaces 503 all_failed. Sanitize upfront, keep everything else verbatim.
 package proxy
 
 import (
@@ -12,11 +6,10 @@ import (
 )
 
 func sanitizeResponsesPayload(body []byte) []byte {
-	if len(body) == 0 || !json.Valid(body) {
-		return body
-	}
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(body, &doc); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var doc map[string]any
+	if dec.Decode(&doc) != nil {
 		return body
 	}
 	changed := false
@@ -24,66 +17,39 @@ func sanitizeResponsesPayload(body []byte) []byte {
 		delete(doc, "previous_response_id")
 		changed = true
 	}
-	raw, ok := doc["input"]
-	if !ok || len(raw) == 0 || raw[0] == '"' {
-		if !changed {
-			return body
+	if items, ok := doc["input"].([]any); ok {
+		kept := make([]any, 0, len(items))
+		for _, it := range items {
+			m, ok := it.(map[string]any)
+			if !ok {
+				kept = append(kept, it)
+				continue
+			}
+			if m["type"] == "reasoning" {
+				changed = true
+				continue
+			}
+			if _, has := m["encrypted_content"]; has {
+				delete(m, "encrypted_content")
+				changed = true
+			}
+			kept = append(kept, it)
 		}
-		out, err := json.Marshal(doc)
-		if err != nil {
-			return body
+		if changed {
+			doc["input"] = kept
 		}
-		return out
-	}
-	var items []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
-		if !changed {
-			return body
-		}
-		out, err := json.Marshal(doc)
-		if err != nil {
-			return body
-		}
-		return out
-	}
-	kept := items[:0]
-	for _, it := range items {
-		var typ struct {
-			Type string `json:"type"`
-		}
-		ib, _ := json.Marshal(it)
-		_ = json.Unmarshal(ib, &typ)
-		if typ.Type == "reasoning" {
-			changed = true
-			continue
-		}
-		if _, has := it["encrypted_content"]; has {
-			delete(it, "encrypted_content")
-			changed = true
-		}
-		kept = append(kept, it)
 	}
 	if !changed {
 		return body
 	}
-	norm, err := json.Marshal(kept)
-	if err != nil {
-		return body
+	if out, err := json.Marshal(doc); err == nil {
+		return out
 	}
-	doc["input"] = norm
-	out, err := json.Marshal(doc)
-	if err != nil {
-		return body
-	}
-	return out
+	return body
 }
-
-// responsesCacheable reports whether a Responses body is safe to cache.
-// Caller-bound state must never hit the gateway cache. JSON-aware so
-// whitespace/key-order variants cannot slip through a substring check.
 func responsesCacheable(body []byte) bool {
 	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(body, &doc); err != nil {
+	if json.Unmarshal(body, &doc) != nil {
 		return false
 	}
 	if _, ok := doc["previous_response_id"]; ok {
@@ -97,12 +63,12 @@ func responsesCacheable(body []byte) bool {
 		return false
 	}
 	var items []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
+	if json.Unmarshal(raw, &items) != nil {
 		return !bytes.Contains(raw, []byte("reasoning"))
 	}
 	for _, it := range items {
 		var typ string
-		if err := json.Unmarshal(it["type"], &typ); err == nil && typ == "reasoning" {
+		if json.Unmarshal(it["type"], &typ) == nil && typ == "reasoning" {
 			return false
 		}
 		if _, has := it["encrypted_content"]; has {
@@ -111,19 +77,9 @@ func responsesCacheable(body []byte) bool {
 	}
 	return true
 }
-
-// cacheableRequest allows safe-prefix caching: Chat always, Responses only
-// when free of caller-bound state. This chases pi prefix-reuse hit rate
-// without ever replaying encrypted reasoning.
 func cacheableRequest(clientFmt apiFormat, processed []byte) bool {
-	if clientFmt != fmtResponses {
-		return true
-	}
-	return responsesCacheable(processed)
+	return clientFmt != fmtResponses || responsesCacheable(processed)
 }
-
-// isReasoningStateError matches the upstream rejection for stale
-// caller-bound reasoning so the gateway can retry once sanitized.
 func isReasoningStateError(status int, errBody []byte) bool {
 	if status != 400 {
 		return false
