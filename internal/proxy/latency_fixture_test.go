@@ -11,7 +11,6 @@ import (
 var fixtureNonce atomic.Int64
 
 func nextFixtureNonce() int { return int(fixtureNonce.Add(1)) }
-
 func fixtureToolHeavyBody(t testing.TB, size, nonce int) []byte {
 	t.Helper()
 	var sb strings.Builder
@@ -26,7 +25,6 @@ func fixtureToolHeavyBody(t testing.TB, size, nonce int) []byte {
 	sb.WriteString(`]}`)
 	return []byte(sb.String())
 }
-
 func grepShapedContent(seed, nonce int) string {
 	var sb strings.Builder
 	for i := 0; sb.Len() < 24<<10; i++ {
@@ -35,7 +33,6 @@ func grepShapedContent(seed, nonce int) string {
 	}
 	return sb.String()
 }
-
 func fixtureJSStyleBody(t testing.TB, size, nonce int) []byte {
 	t.Helper()
 	segment := fmt.Sprintf(`<T> && a->b <div class=x>c</div> typescript<Integer> nonce=%d`, nonce)

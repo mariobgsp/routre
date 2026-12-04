@@ -42,7 +42,6 @@ func New() *Metrics {
 		cacheCapSkip: map[string]int64{}, cacheCrBy: map[string]int64{}, cacheSvBy: map[string]int64{},
 		models: map[string]struct{}{}, reservedModels: map[string]struct{}{}}
 }
-
 func (m *Metrics) SetReservedModels(models []string) {
 	m.mu.Lock()
 	m.reservedModels = make(map[string]struct{}, len(models))
@@ -53,13 +52,11 @@ func (m *Metrics) SetReservedModels(models []string) {
 	}
 	m.mu.Unlock()
 }
-
 func (m *Metrics) Request(client, provider, model, class string) {
 	m.mu.Lock()
 	m.req[strings.Join([]string{client, provider, m.modelLabelLocked(model), class}, "|")]++
 	m.mu.Unlock()
 }
-
 func (m *Metrics) modelLabelLocked(model string) string {
 	if model == "" {
 		return model
@@ -77,17 +74,13 @@ func (m *Metrics) modelLabelLocked(model string) string {
 	m.models[model] = struct{}{}
 	return model
 }
-
 func (m *Metrics) Failure(provider, class string) {
 	m.mu.Lock()
 	m.fail[provider+"|"+class]++
 	m.mu.Unlock()
 }
-
-func (m *Metrics) CacheHit() { m.mu.Lock(); m.cacheH++; m.mu.Unlock() }
-
+func (m *Metrics) CacheHit()  { m.mu.Lock(); m.cacheH++; m.mu.Unlock() }
 func (m *Metrics) CacheMiss() { m.CacheMissReason("") }
-
 func (m *Metrics) CacheMissReason(reason string) {
 	m.mu.Lock()
 	m.cacheM++
@@ -96,11 +89,8 @@ func (m *Metrics) CacheMissReason(reason string) {
 	}
 	m.mu.Unlock()
 }
-
-func (m *Metrics) RTKPartial() { m.mu.Lock(); m.rtkPartial++; m.mu.Unlock() }
-
+func (m *Metrics) RTKPartial()            { m.mu.Lock(); m.rtkPartial++; m.mu.Unlock() }
 func (m *Metrics) RTKPartialCount() int64 { m.mu.Lock(); defer m.mu.Unlock(); return m.rtkPartial }
-
 func (m *Metrics) CacheCaptureSkipped(reason string) {
 	if reason == "" {
 		reason = "unknown"
@@ -109,16 +99,13 @@ func (m *Metrics) CacheCaptureSkipped(reason string) {
 	m.cacheCapSkip[reason]++
 	m.mu.Unlock()
 }
-
 func (m *Metrics) CacheCaptureSkippedByReason() map[string]int64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return copyMap(m.cacheCapSkip)
 }
 func (m *Metrics) RTKSaved(n int64) { m.mu.Lock(); m.rtkSave += n; m.mu.Unlock() }
-
-func (m *Metrics) RTKApplied() { m.mu.Lock(); m.rtkApplied++; m.mu.Unlock() }
-
+func (m *Metrics) RTKApplied()      { m.mu.Lock(); m.rtkApplied++; m.mu.Unlock() }
 func (m *Metrics) CacheRead(provider string, n int64) {
 	m.mu.Lock()
 	m.cacheRd += n
@@ -127,7 +114,6 @@ func (m *Metrics) CacheRead(provider string, n int64) {
 	m.cacheSvBy[provider] += savings
 	m.mu.Unlock()
 }
-
 func (m *Metrics) CacheCreation(provider string, n int64) {
 	m.mu.Lock()
 	m.cacheCr += n
@@ -137,13 +123,11 @@ func (m *Metrics) CacheCreation(provider string, n int64) {
 	}
 	m.mu.Unlock()
 }
-
 func labeled(w io.Writer, name, label string, m map[string]int64) {
 	for _, k := range sortedKeys(m) {
 		fmt.Fprintf(w, "%s{%s=%q} %d\n", name, label, k, m[k])
 	}
 }
-
 func (m *Metrics) WriteProm(w io.Writer) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -171,15 +155,12 @@ func (m *Metrics) WriteProm(w io.Writer) {
 	labeled(w, "routre_cache_savings_tokens_total", "provider", m.cacheSvBy)
 	fmt.Fprintf(w, "routre_discovery_last_success_timestamp_seconds %d\n", m.discTS)
 }
-
 func (m *Metrics) SetDiscoveryTimestamp(t time.Time) { m.mu.Lock(); m.discTS = t.Unix(); m.mu.Unlock() }
-
 func (m *Metrics) CacheMissByReason() map[string]int64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return copyMap(m.cacheMBy)
 }
-
 func (m *Metrics) CacheHitRatio() float64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -188,11 +169,8 @@ func (m *Metrics) CacheHitRatio() float64 {
 	}
 	return 0
 }
-
-func (m *Metrics) RTKSavedTotal() int64 { m.mu.Lock(); defer m.mu.Unlock(); return m.rtkSave }
-
-func (m *Metrics) RTKAppliedCount() int64 { m.mu.Lock(); defer m.mu.Unlock(); return m.rtkApplied }
-
+func (m *Metrics) RTKSavedTotal() int64      { m.mu.Lock(); defer m.mu.Unlock(); return m.rtkSave }
+func (m *Metrics) RTKAppliedCount() int64    { m.mu.Lock(); defer m.mu.Unlock(); return m.rtkApplied }
 func sortedKeys(m map[string]int64) []string { return slices.Sorted(maps.Keys(m)) }
 
 type Counters struct {
@@ -214,7 +192,6 @@ func (m *Metrics) SnapshotCounters() Counters {
 	return Counters{m.cacheH, m.cacheM, copyMap(m.cacheMBy), copyMap(m.cacheCapSkip),
 		m.rtkSave, m.rtkApplied, m.rtkPartial, m.cacheRd, m.cacheCr, m.cacheSv}
 }
-
 func (m *Metrics) RestoreCounters(c Counters) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -233,7 +210,6 @@ func (m *Metrics) RestoreCounters(c Counters) {
 	m.cacheCr += c.CacheCreateTokens
 	m.cacheSv += c.CacheSavingsTokens
 }
-
 func SaveCounters(m *Metrics, path string) error {
 	data, err := json.Marshal(m.SnapshotCounters())
 	if err != nil {
@@ -248,7 +224,6 @@ func SaveCounters(m *Metrics, path string) error {
 	}
 	return os.Rename(tmp, path)
 }
-
 func LoadCounters(path string) (Counters, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -260,7 +235,6 @@ func LoadCounters(path string) (Counters, error) {
 	}
 	return c, nil
 }
-
 func copyMap(in map[string]int64) map[string]int64 {
 	if len(in) == 0 {
 		return nil

@@ -1,4 +1,3 @@
-// Package update implements self-update from GitHub releases.
 package update
 
 import (
@@ -43,7 +42,6 @@ func assetName() string {
 	}
 	return fmt.Sprintf("routre_%s_%s%s", runtime.GOOS, runtime.GOARCH, ext)
 }
-
 func Latest() (*Release, error) {
 	asset := assetName()
 	url := fmt.Sprintf("%s/%s/%s/releases/latest/download/%s", baseHost, Owner, Repo, asset)
@@ -68,7 +66,6 @@ func Latest() (*Release, error) {
 	download := fmt.Sprintf("%s/%s/%s/releases/download/%s", baseHost, Owner, Repo, tag)
 	return &Release{Tag: tag, AssetURL: download + "/" + asset, ChecksumURL: download + "/checksums.txt"}, nil
 }
-
 func tagFromLocation(loc string) string {
 	for _, marker := range []string{"/releases/tag/", "/releases/download/"} {
 		if i := strings.LastIndex(loc, marker); i >= 0 {
@@ -101,7 +98,6 @@ func (r *Release) checksumFor(asset string) (string, error) {
 	}
 	return "", fmt.Errorf("no checksum for %s in checksums.txt", asset)
 }
-
 func (r *Release) Apply(currentPath string) error {
 	if runtime.GOOS == "windows" {
 		return fmt.Errorf("self-update on Windows is not supported yet — download the .zip from https://github.com/%s/%s/releases/latest", Owner, Repo)
@@ -160,7 +156,6 @@ func extractBinary(r io.Reader) ([]byte, error) {
 		}
 	}
 }
-
 func CompareVersions(cur, next string) int {
 	c, n := parseVersion(cur), parseVersion(next)
 	for i := 0; i < 3; i++ {

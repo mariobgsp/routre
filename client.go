@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/mariobgsp/routre/internal/config"
+	"github.com/mariobgsp/routre/internal/reqlog"
+	"github.com/mariobgsp/routre/internal/usage"
 	"io"
 	"log"
 	"net/http"
@@ -12,10 +15,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/mariobgsp/routre/internal/config"
-	"github.com/mariobgsp/routre/internal/reqlog"
-	"github.com/mariobgsp/routre/internal/usage"
 )
 
 func cmdList(cfgPath, url string, asJSON bool, _ *log.Logger) error {
@@ -49,7 +48,6 @@ func cmdList(cfgPath, url string, asJSON bool, _ *log.Logger) error {
 	printUsageTo(os.Stdout, rows, live)
 	return nil
 }
-
 func cmdListJSON(cfg config.Config, url string) error {
 	providers := make([]map[string]any, 0, len(cfg.Tiers))
 	for _, t := range cfg.Tiers {
@@ -70,7 +68,6 @@ func cmdListJSON(cfg config.Config, url string) error {
 	fmt.Println(string(doc))
 	return nil
 }
-
 func loadRows(url string) ([]usage.Row, bool) {
 	var rows []usage.Row
 	live := false
@@ -89,7 +86,6 @@ func loadRows(url string) ([]usage.Row, bool) {
 	}
 	return rows, live
 }
-
 func buildListJSON(rows []usage.Row, providers []map[string]any, live bool) ([]byte, error) {
 	var prompt, completion, saved, requests int64
 	var cost, savedUSD float64
@@ -109,7 +105,6 @@ func buildListJSON(rows []usage.Row, providers []map[string]any, live bool) ([]b
 		},
 	}, "", "  ")
 }
-
 func printUsageTo(w io.Writer, rows []usage.Row, live bool) {
 	source := "persisted"
 	if live {
@@ -134,7 +129,6 @@ func printUsageTo(w io.Writer, rows []usage.Row, live bool) {
 		by[c].Add(r)
 	}
 	sort.Strings(names)
-
 	var reqs, prompt, completion, saved int64
 	var cost, savedUSD float64
 	for _, c := range names {
@@ -162,7 +156,6 @@ func printUsageTo(w io.Writer, rows []usage.Row, live bool) {
 		fmt.Fprintf(w, "\n  9-MB gateway • bench-gated 90%% RTK • saved %d tokens (%s) you would have paid\n", saved, totalSaved)
 	}
 }
-
 func fetchJSON(url string) (map[string]any, error) {
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
@@ -185,14 +178,12 @@ func fetchJSON(url string) (map[string]any, error) {
 	}
 	return out, nil
 }
-
 func parseRow(v any) usage.Row {
 	var r usage.Row
 	b, _ := json.Marshal(v)
 	_ = json.Unmarshal(b, &r)
 	return r
 }
-
 func cmdLogs(cfgPath string, args []string, logger *log.Logger) error {
 	fs := flag.NewFlagSet("logs", flag.ExitOnError)
 	n := fs.Int("n", 50, "number of most recent entries to print (0 = all)")
@@ -221,7 +212,6 @@ func cmdLogs(cfgPath string, args []string, logger *log.Logger) error {
 	}
 	return printTail(path, *n, keep)
 }
-
 func printTail(path string, n int, keep func(reqlog.Entry) bool) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -234,7 +224,6 @@ func printTail(path string, n int, keep func(reqlog.Entry) bool) error {
 	printLines(lines, keep)
 	return nil
 }
-
 func printLines(lines []string, keep func(reqlog.Entry) bool) {
 	for _, l := range lines {
 		if l == "" {
@@ -247,7 +236,6 @@ func printLines(lines []string, keep func(reqlog.Entry) bool) {
 		}
 	}
 }
-
 func followLog(path string, logger *log.Logger, keep func(reqlog.Entry) bool) error {
 	if err := printTail(path, 50, keep); err != nil {
 		logger.Printf("warning: %v (waiting for the log to appear)", err)
@@ -266,7 +254,6 @@ func followLog(path string, logger *log.Logger, keep func(reqlog.Entry) bool) er
 		}
 	}
 }
-
 func parseEntry(line string) (reqlog.Entry, bool) {
 	var e reqlog.Entry
 	if err := json.Unmarshal([]byte(line), &e); err != nil {

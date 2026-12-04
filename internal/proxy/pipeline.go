@@ -7,17 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log"
-	"math"
-	"net/http"
-	"net/http/httptrace"
-	"strconv"
-	"strings"
-	"sync"
-	"sync/atomic"
-	"time"
-
 	"github.com/mariobgsp/routre/internal/cache"
 	"github.com/mariobgsp/routre/internal/config"
 	"github.com/mariobgsp/routre/internal/jsonx"
@@ -30,6 +19,16 @@ import (
 	"github.com/mariobgsp/routre/internal/rtk"
 	"github.com/mariobgsp/routre/internal/tokenize"
 	"github.com/mariobgsp/routre/internal/usage"
+	"io"
+	"log"
+	"math"
+	"net/http"
+	"net/http/httptrace"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 )
 
 type Pipeline struct {
@@ -52,9 +51,6 @@ func NewPipeline(h *Handlers) *Pipeline {
 		d: dialect.New(), httpClient: h.HTTPClient, usage: h.Usage, metrics: h.Metrics,
 		keys: h.Keys, logger: h.Logger,
 	}
-}
-func NewPipelineWithDeps(handlers *Handlers, cfg *config.Store, router *router.Router, cache *cache.Cache, rtk *rtk.RTK, d *dialect.Dialect, httpClient *http.Client, usage *usage.Store, metrics *metrics.Metrics, keys *keystore.Store, logger *log.Logger) *Pipeline {
-	return &Pipeline{handlers: handlers, cfg: cfg, router: router, cache: cache, rtk: rtk, d: d, httpClient: httpClient, usage: usage, metrics: metrics, keys: keys, logger: logger}
 }
 
 type Request struct {
@@ -384,7 +380,6 @@ func (p *Pipeline) preparePayload(api apiFormat, clientFmt apiFormat, cand route
 	}
 	return payload, nil
 }
-
 func mustJSON(v any) string {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -849,7 +844,6 @@ func streamOutcomeEntry(client, model string, err error) reqlog.Entry {
 	}
 	return reqlog.Entry{Client: client, Model: model, Status: http.StatusServiceUnavailable, Class: "all_failed", Stream: true}
 }
-func cacheKey(processed []byte) string { return cache.Key(processed) }
 func cacheEntry(b []byte, ct string, p, c int64) cache.Entry {
 	return cache.Entry{Body: b, ContentType: ct, PromptTokens: p, CompletionTokens: c}
 }
@@ -954,15 +948,6 @@ type Extractor struct{}
 func NewExtractor() *Extractor { return &Extractor{} }
 func (e *Extractor) ExtractNonStreaming(respBody, reqBody []byte) (prompt, completion int64, cost float64, cacheRead, cacheCreation int64) {
 	return usageFromBody(respBody, reqBody)
-}
-func (e *Extractor) NewSniffer(r io.Reader) io.Reader { return newUsageSniffer(r) }
-func (e *Extractor) SnifferUsage(r io.Reader) (prompt, completion, cacheRead, cacheCreation int64) {
-	if s, ok := r.(*usageSniffer); ok {
-		s.drainCarry()
-		u := s.usage()
-		return u.prompt, u.completion, u.cacheRead, u.cacheCreation
-	}
-	return 0, 0, 0, 0
 }
 
 type envelope struct {
@@ -1099,9 +1084,6 @@ func (w *headerWait) stopTimersLocked() {
 	if w.timer2 != nil {
 		w.timer2.Stop()
 	}
-}
-func (h *Handlers) doWithBudget(req *http.Request, budget time.Duration) (*http.Response, context.CancelFunc, error) {
-	return h.doWithBudgetAdaptive(req, attemptBudget{Soft: budget, Ceiling: budget}, nil)
 }
 func (h *Handlers) doWithBudgetAdaptive(req *http.Request, b attemptBudget, tr *upstreamTrace) (*http.Response, context.CancelFunc, error) {
 	soft := b.Soft

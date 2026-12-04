@@ -4,6 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/mariobgsp/routre/internal/cache"
+	"github.com/mariobgsp/routre/internal/config"
+	"github.com/mariobgsp/routre/internal/mock"
+	"github.com/mariobgsp/routre/internal/router"
+	"github.com/mariobgsp/routre/internal/rtk"
+	"github.com/mariobgsp/routre/internal/usage"
 	"io"
 	"log"
 	"net/http"
@@ -11,13 +17,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/mariobgsp/routre/internal/cache"
-	"github.com/mariobgsp/routre/internal/config"
-	"github.com/mariobgsp/routre/internal/mock"
-	"github.com/mariobgsp/routre/internal/router"
-	"github.com/mariobgsp/routre/internal/rtk"
-	"github.com/mariobgsp/routre/internal/usage"
 )
 
 func testEnv(t testing.TB, cfgJSON string) (base string, mocks map[string]*mock.Server) {
@@ -28,7 +27,6 @@ func testEnv(t testing.TB, cfgJSON string) (base string, mocks map[string]*mock.
 	base, _, _ = serveGateway(t, loadTestStore(t, cfgJSON))
 	return base, nil
 }
-
 func loadTestStore(t testing.TB, cfgJSON string) *config.Store {
 	t.Helper()
 	st := config.NewStore(writeConfigFile(t, cfgJSON))
@@ -58,7 +56,6 @@ func serveGateway(t testing.TB, st *config.Store, setup ...func(h *Handlers, srv
 	t.Cleanup(func() { _ = srv.Shutdown(2 * time.Second) })
 	return "http://" + ln.Addr().String(), h, srv
 }
-
 func writeConfigFile(t testing.TB, content string) string {
 	t.Helper()
 	p := t.TempDir() + "/cfg.json"
@@ -67,7 +64,6 @@ func writeConfigFile(t testing.TB, content string) string {
 	}
 	return p
 }
-
 func buildMockConfig(t testing.TB, kind string, mocks map[string]*mock.Server) string {
 	t.Helper()
 	var tiers []string
@@ -78,9 +74,8 @@ func buildMockConfig(t testing.TB, kind string, mocks map[string]*mock.Server) s
 		}
 		tiers = append(tiers, `{"name":"tier-`+name+`","providers":[{"name":"`+name+`","kind":"`+kind+`","base_url":"`+m.URL()+`/v1","api_key_env":"TEST_KEY_`+strings.ToUpper(name)+`","models":["m"]}]}`)
 	}
-	return `{"listen":"127.0.0.1:0","tiers":[` + strings.Join(tiers, ",") + `],"rtk":{"enabled":true,"min_bytes":500,"max_bytes":10485760},"cache":{"enabled":true,"max_entries":64,"ttl_seconds":3600,"prefix_order":false}}`
+	return `{"listen":"127.0.0.1:0","tiers":[` + strings.Join(tiers, ",") + `],"rtk":{"enabled":true,"min_bytes":500,"max_bytes":10485760},"cache":{"enabled":true,"max_entries":64,"ttl_seconds":3600}}`
 }
-
 func mockServers(t testing.TB, names ...string) map[string]*mock.Server {
 	t.Helper()
 	out := make(map[string]*mock.Server, len(names))
@@ -94,7 +89,6 @@ func mockServers(t testing.TB, names ...string) map[string]*mock.Server {
 	}
 	return out
 }
-
 func chatBody(stream bool, toolContent string) []byte {
 	if toolContent == "" {
 		if stream {
@@ -109,7 +103,6 @@ func chatBody(stream bool, toolContent string) []byte {
 	}
 	return []byte(doc)
 }
-
 func post(t testing.TB, url, path string, body []byte) (*http.Response, []byte) {
 	t.Helper()
 	resp, err := http.Post(url+path, "application/json", bytes.NewReader(body))
@@ -120,7 +113,6 @@ func post(t testing.TB, url, path string, body []byte) (*http.Response, []byte) 
 	resp.Body.Close()
 	return resp, data
 }
-
 func get(t testing.TB, url, path string) (*http.Response, []byte) {
 	t.Helper()
 	resp, err := http.Get(url + path)
@@ -131,7 +123,6 @@ func get(t testing.TB, url, path string) (*http.Response, []byte) {
 	resp.Body.Close()
 	return resp, data
 }
-
 func routerStatus(t *testing.T, base string) []router.Status {
 	t.Helper()
 	_, data := get(t, base, "/v1/status")
@@ -143,7 +134,6 @@ func routerStatus(t *testing.T, base string) []router.Status {
 	}
 	return out.Providers
 }
-
 func TestFailoverOrder(t *testing.T) {
 	m := mockServers(t, "a", "b", "c")
 	base, _ := testEnv(t, buildMockConfig(t, "openai", m))
@@ -160,7 +150,6 @@ func TestFailoverOrder(t *testing.T) {
 		t.Fatalf("provider = %q, want c", got)
 	}
 }
-
 func TestFreeVariantFailover(t *testing.T) {
 	m := mockServers(t, "paid", "free")
 	cfg := `{"listen":"127.0.0.1:0","tiers":[
@@ -179,7 +168,6 @@ func TestFreeVariantFailover(t *testing.T) {
 		t.Fatalf("upstream model = %q, want m-free", sent.Model)
 	}
 }
-
 func TestFallbackAndClamp(t *testing.T) {
 	m := mockServers(t, "pref", "free")
 	cfg := `{"listen":"127.0.0.1:0","fallbacks":["free-model"],"tiers":[
@@ -201,7 +189,6 @@ func TestFallbackAndClamp(t *testing.T) {
 		t.Fatalf("sent model/max_tokens = %q/%d, want free-model/clamped", sent.Model, sent.MaxTokens)
 	}
 }
-
 func TestFailureEnvelopes(t *testing.T) {
 	creditsBody := `{"type":"error","error":{"type":"CreditsError","message":"Insufficient balance"}}`
 	for _, tc := range []struct {
@@ -245,7 +232,6 @@ func TestFailureEnvelopes(t *testing.T) {
 		})
 	}
 }
-
 func TestCreditsFailoverNoCooldown(t *testing.T) {
 	m := mockServers(t, "a", "b")
 	base, _ := testEnv(t, buildMockConfig(t, "openai", m))
@@ -258,7 +244,6 @@ func TestCreditsFailoverNoCooldown(t *testing.T) {
 		t.Fatalf("credits must not cooldown, provider = %q", resp.Header.Get("X-Llrouter-Provider"))
 	}
 }
-
 func TestCacheHitMiss(t *testing.T) {
 	m := mockServers(t, "a")
 	base, _ := testEnv(t, buildMockConfig(t, "openai", m))
@@ -278,7 +263,6 @@ func TestCacheHitMiss(t *testing.T) {
 		t.Fatalf("stream replay = %q after %d upstream calls", resp3.Header.Get("X-Llrouter-Cache"), m["a"].Requests())
 	}
 }
-
 func TestRTKAppliedOnRelay(t *testing.T) {
 	m := mockServers(t, "a")
 	base, _ := testEnv(t, buildMockConfig(t, "openai", m))
@@ -289,7 +273,6 @@ func TestRTKAppliedOnRelay(t *testing.T) {
 		t.Fatalf("RTK must compress the upstream body: %d -> %d", len(body), len(upstream))
 	}
 }
-
 func TestStreaming(t *testing.T) {
 	t.Run("headers and pass-through", func(t *testing.T) {
 		m := mockServers(t, "a")
@@ -339,7 +322,6 @@ func TestStreaming(t *testing.T) {
 		}
 	})
 }
-
 func TestRequestHeaders(t *testing.T) {
 	m := mockServers(t, "a")
 	base, _ := testEnv(t, buildMockConfig(t, "openai", m))
@@ -361,7 +343,6 @@ func TestRequestHeaders(t *testing.T) {
 		t.Fatalf("upstream headers = %v", req.Header)
 	}
 }
-
 func TestModelsEndpointIncludesDiscovered(t *testing.T) {
 	t.Setenv("TEST_KEY_A", "test-key-a")
 	m := mockServers(t, "a")
@@ -373,7 +354,6 @@ func TestModelsEndpointIncludesDiscovered(t *testing.T) {
 		t.Fatalf("models = %s", data)
 	}
 }
-
 func TestUnavailableModelAndCooldown(t *testing.T) {
 	m := mockServers(t, "a")
 	cfg := strings.Replace(buildMockConfig(t, "openai", m), `"tiers":[`, `"forward_unknown":false,"tiers":[`, 1)

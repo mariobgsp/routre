@@ -35,7 +35,6 @@ func TestSetGetAndRefresh(t *testing.T) {
 		t.Fatal("missing env file must not report a change")
 	}
 }
-
 func TestRefreshDoesNotMutateEnv(t *testing.T) {
 	envPath := filepath.Join(t.TempDir(), "routre.env")
 	if err := os.WriteFile(envPath, []byte("MUTATE_KEY=fileval\n"), 0o600); err != nil {

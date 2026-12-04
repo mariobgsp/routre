@@ -70,7 +70,6 @@ func (d *Dialect) Stream(from, to Format, upstream io.Reader, w io.Writer, flush
 	}
 	return translateStream(w, upstream, from, to, flush)
 }
-func (d *Dialect) Supported() []Pair { return append([]Pair(nil), supportedPairs...) }
 func pairSupported(from, to Format) bool {
 	for _, p := range supportedPairs {
 		if p.From == from && p.To == to {
@@ -822,7 +821,6 @@ func blocksText(blocks []anthropicBlock) string {
 	}
 	return b.String()
 }
-
 func flattenContent(raw json.RawMessage, placeholder bool) string {
 	if s, ok := contentAsString(raw); ok {
 		return s
@@ -853,7 +851,6 @@ func flattenContent(raw json.RawMessage, placeholder bool) string {
 }
 func contentToText(raw json.RawMessage) string          { return flattenContent(raw, true) }
 func responsesContentToText(raw json.RawMessage) string { return flattenContent(raw, false) }
-
 func openAItoAnthropic(body []byte) ([]byte, error) {
 	var in struct {
 		Model       string          `json:"model"`
@@ -923,7 +920,6 @@ func openAItoAnthropic(body []byte) ([]byte, error) {
 	}
 	return json.Marshal(doc)
 }
-
 func anthropicToOpenAI(body []byte) ([]byte, error) {
 	var in struct {
 		Model       string   `json:"model"`
@@ -983,7 +979,6 @@ func anthropicToOpenAI(body []byte) ([]byte, error) {
 	}
 	return json.Marshal(doc)
 }
-
 func AnthropicToOpenAIResponse(body []byte) ([]byte, error) {
 	var in struct {
 		ID         string           `json:"id"`
@@ -1069,7 +1064,6 @@ func geminiTool(name, desc string, params map[string]any) map[string]any {
 	}
 	return d
 }
-
 func geminiDoc(model string, maxTokens int, temp *float64, sys []string, contents, decls []map[string]any) ([]byte, error) {
 	gc := map[string]any{}
 	if maxTokens > 0 {

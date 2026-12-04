@@ -44,8 +44,9 @@ For install/quickstart see the [README](../README.md).
 > **Observability** (left out of the hot path): per-phase
 > `dial_ms / headers_ms / ttfb_ms / total_ms` → JSONL, `GET /metrics`
 > (Prometheus), `routre doctor`. **Footprint**: 10.9 MiB binary,
-> 12.6 MiB idle RSS, ~12 ms p50 added on a 1 MiB tool-heavy body
-> (~120x better than the original 1474 ms decode-everything path).
+> 12.6 MiB idle RSS, ~7 ms p50 added on a 1 MiB tool-heavy body
+> (~200x better than the original 1474 ms decode-everything path).
+> The whole tree is ~11.8k Go lines, 55% smaller than the v0.7.2 baseline.
 
 ---
 
@@ -358,8 +359,8 @@ Measured on this machine:
 | RTK payload-token reduction (whole request bodies) | **91.3%** | reported |
 | Idle RSS (`scripts/measure-ram.sh`) | **12.6 MiB** | ≤ 100 MiB |
 | Peak RSS under live opencode load (3 sessions) | 12.9 MiB | ≤ 200 MiB hard cap |
-| Binary size (`CGO_ENABLED=0`, `-s -w`) | **10.9 MiB** | small |
-| Gateway-added latency (1 MiB body) | **~12 ms p50 / ~15 ms p99** | small |
+| Binary size (`CGO_ENABLED=0`, `-s -w`) | **~10.5 MiB** | small |
+| Gateway-added latency (1 MiB body) | **~7 ms p50 / ~9 ms p99** | small |
 
 Measured on go1.27.1 linux/amd64. Bench and footprint track the toolchain, so
 an earlier one reported ~10 MiB idle / 10.6 MiB binary; the raw captures live in

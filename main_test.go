@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/mariobgsp/routre/internal/config"
+	"github.com/mariobgsp/routre/internal/usage"
 	"io"
 	"log"
 	"os"
@@ -13,9 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/mariobgsp/routre/internal/config"
-	"github.com/mariobgsp/routre/internal/usage"
 )
 
 type stub struct {
@@ -51,7 +50,6 @@ func newStub(t *testing.T) *stub {
 	})
 	return s
 }
-
 func (s *stub) called(key string) bool {
 	for _, c := range s.calls {
 		if c == key {
@@ -60,9 +58,7 @@ func (s *stub) called(key string) bool {
 	}
 	return false
 }
-
 func testLogger() *log.Logger { return log.New(io.Discard, "", 0) }
-
 func plist(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -76,7 +72,6 @@ func plist(t *testing.T) string {
 	}
 	return p
 }
-
 func TestManageArgv(t *testing.T) {
 	p := plist(t)
 	sysKnown := map[string]string{
@@ -129,7 +124,6 @@ func TestManageArgv(t *testing.T) {
 		})
 	}
 }
-
 func TestFallbackSpawnStopRestart(t *testing.T) {
 	t.Run("start", func(t *testing.T) {
 		s := newStub(t)
@@ -170,7 +164,6 @@ func TestFallbackSpawnStopRestart(t *testing.T) {
 		}
 	})
 }
-
 func pidSeq(s *stub, pids ...string) {
 	runCommand = func(cmd *exec.Cmd) (string, error) {
 		key := strings.Join(cmd.Args, " ")
@@ -186,7 +179,6 @@ func pidSeq(s *stub, pids ...string) {
 		return s.outs[key], s.errs[key]
 	}
 }
-
 func TestListJSONAndUsage(t *testing.T) {
 	row := parseRow(map[string]any{
 		"provider": "p", "model": "m", "prompt_tokens": float64(10), "completion_tokens": float64(5),
@@ -220,7 +212,6 @@ func TestListJSONAndUsage(t *testing.T) {
 		}
 	}
 }
-
 func TestPersistDiscoveredModels(t *testing.T) {
 	write := func(t *testing.T, models map[string][]string) (*config.Store, string) {
 		t.Helper()
@@ -287,7 +278,6 @@ func TestPersistDiscoveredModels(t *testing.T) {
 		})
 	}
 }
-
 func TestSetupConfigAndEnv(t *testing.T) {
 	cfg := config.Default()
 	cfg.Tiers = []config.Tier{{
@@ -324,7 +314,6 @@ func TestSetupConfigAndEnv(t *testing.T) {
 	}
 	envLines = nil
 }
-
 func TestListenPort(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "config.json")

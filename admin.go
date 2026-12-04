@@ -4,15 +4,14 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"log"
-	"os"
-	"path/filepath"
-	"strings"
-
 	"github.com/mariobgsp/routre/internal/config"
 	"github.com/mariobgsp/routre/internal/rtk"
 	"github.com/mariobgsp/routre/internal/tokenize"
 	"github.com/mariobgsp/routre/internal/update"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
 )
 
 func cmdBench(cfgPath string, targetPct float64, logger *log.Logger) error {
@@ -35,7 +34,6 @@ func cmdBench(cfgPath string, targetPct float64, logger *log.Logger) error {
 	if len(files) == 0 {
 		return fmt.Errorf("no benchdata found at %s (or next to the binary); run from the repo root", pattern)
 	}
-
 	var toolSum float64
 	var totalToolBefore, totalToolAfter int
 	worst, worstFile := 100.0, ""
@@ -63,7 +61,6 @@ func cmdBench(cfgPath string, targetPct float64, logger *log.Logger) error {
 	fmt.Printf("aggregate TOOL reduction   : %5.1f%%  (%d → %d est. tokens)  [RTK guarantee]\n", toolAvg, totalToolBefore, totalToolAfter)
 	fmt.Printf("per-payload worst           : %5.1f%% (%s)\n", worst, worstFile)
 	fmt.Printf("target gate                : %5.1f%% on tool reduction (aggregate AND per-payload)\n", targetPct)
-
 	if targetPct <= 0 {
 		fmt.Println("result: gate disabled (-target 0); reporting only")
 		return nil
@@ -77,14 +74,12 @@ func cmdBench(cfgPath string, targetPct float64, logger *log.Logger) error {
 	fmt.Println("result: PASS")
 	return nil
 }
-
 func reduction(before, after int) float64 {
 	if before == 0 {
 		return 0
 	}
 	return 100 * (1 - float64(after)/float64(before))
 }
-
 func toolTokens(body []byte) int {
 	var doc map[string]any
 	if json.Unmarshal(body, &doc) != nil {
@@ -130,7 +125,6 @@ func toolTokens(body []byte) int {
 	}
 	return total
 }
-
 func cmdUpdate(args []string, logger *log.Logger) error {
 	fs := flag.NewFlagSet("update", flag.ExitOnError)
 	checkOnly := fs.Bool("check", false, "only report whether an update is available")

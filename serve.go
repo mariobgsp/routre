@@ -2,15 +2,6 @@ package main
 
 import (
 	"fmt"
-	"log"
-	"net/http"
-	"os"
-	"os/signal"
-	"path/filepath"
-	"strings"
-	"syscall"
-	"time"
-
 	"github.com/mariobgsp/routre/internal/cache"
 	"github.com/mariobgsp/routre/internal/config"
 	"github.com/mariobgsp/routre/internal/metrics"
@@ -19,6 +10,14 @@ import (
 	"github.com/mariobgsp/routre/internal/router"
 	"github.com/mariobgsp/routre/internal/rtk"
 	"github.com/mariobgsp/routre/internal/usage"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
 )
 
 func cmdServe(cfgPath, port string, logger *log.Logger, debug bool) error {
@@ -37,7 +36,6 @@ func cmdServe(cfgPath, port string, logger *log.Logger, debug bool) error {
 		listen = port
 	}
 	logger.Printf("config %s loaded (%d tiers)", cfgPath, len(cfg.Tiers))
-
 	use, err := usage.Load(usageFilePath())
 	if err != nil {
 		logger.Printf("usage: %v (starting empty)", err)
@@ -46,7 +44,6 @@ func cmdServe(cfgPath, port string, logger *log.Logger, debug bool) error {
 	rtr := buildRouter(cfg)
 	cch := cache.New(cache.FromConfig(cfg.Cache))
 	tk := rtk.New(rtk.Config{Enabled: cfg.RTK.Enabled, MinBytes: cfg.RTK.MinBytes, MaxBytes: cfg.RTK.MaxBytes, Level: cfg.RTK.Level, ScanBytes: cfg.RTK.ScanBytes, BudgetMS: cfg.RTK.BudgetMS})
-
 	persistDir := cfg.Persist.Dir
 	if persistDir == "" {
 		persistDir = dataDir()
@@ -54,7 +51,6 @@ func cmdServe(cfgPath, port string, logger *log.Logger, debug bool) error {
 	cachePath := filepath.Join(persistDir, "cache.gob.gz")
 	countersPath := filepath.Join(persistDir, "counters.json")
 	var savePersist func(string)
-
 	var h *proxy.Handlers
 	discover := func() {
 		refreshed, added := rtr.DiscoverModelsWithStats(nil, func(name string, err error) {
@@ -71,7 +67,6 @@ func cmdServe(cfgPath, port string, logger *log.Logger, debug bool) error {
 		persistDiscoveredModels(st, live, logger)
 	}
 	discover()
-
 	h = proxy.NewHandlers(st, rtr, cch, tk, logger, use)
 	h.Listen = listen
 	if cfg.Persist.Enabled {
@@ -118,7 +113,6 @@ func cmdServe(cfgPath, port string, logger *log.Logger, debug bool) error {
 			}
 		}()
 	}
-
 	if cfg.Auth.SecretEnv != "" {
 		if v, ok := os.LookupEnv(cfg.Auth.SecretEnv); ok && v != "" {
 			h.Keys.Set(cfg.Auth.SecretEnv, v)
@@ -130,13 +124,11 @@ func cmdServe(cfgPath, port string, logger *log.Logger, debug bool) error {
 		srv.SetProcessToken(tok)
 		logger.Printf("gateway auth enabled; CLI token written to %s", authTokenPath())
 	}
-
 	ln, err := srv.Listen(listen)
 	if err != nil {
 		return err
 	}
 	logger.Printf("listening on %s (rtk=%v cache=%v)", ln.Addr(), tk.Enabled(), cch.Len() == 0)
-
 	sig := make(chan os.Signal, 2)
 	signal.Notify(sig, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
 	done := make(chan struct{})
@@ -179,7 +171,6 @@ func cmdServe(cfgPath, port string, logger *log.Logger, debug bool) error {
 		}
 	}
 }
-
 func cmdCheck(cfgPath string, logger *log.Logger) error {
 	st := config.NewStore(cfgPath)
 	if err := st.Load(); err != nil {
@@ -209,7 +200,6 @@ func cmdCheck(cfgPath string, logger *log.Logger) error {
 	logger.Printf("config OK: %d tiers, %d providers", len(cfg.Tiers), providers)
 	return nil
 }
-
 func cmdDoctor(cfgPath string, logger *log.Logger) error {
 	st := config.NewStore(cfgPath)
 	if err := st.Load(); err != nil {

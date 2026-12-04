@@ -34,7 +34,6 @@ func str(b []byte, i int) (int, int, int, bool) {
 		j = at + 1
 	}
 }
-func Skip(b []byte, i int) (int, bool) { return skip(b, i, 0) }
 func skip(b []byte, i, depth int) (int, bool) {
 	if depth > 512 {
 		return i, false

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mariobgsp/routre/internal/config"
+	"github.com/mariobgsp/routre/internal/mock"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,22 +15,14 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/mariobgsp/routre/internal/config"
-	"github.com/mariobgsp/routre/internal/mock"
 )
 
-// setTestBudgets shrinks the package failover budgets. Tests run sequentially,
-// so swapping the package vars is safe; cleanup restores the shipped values.
 func setTestBudgets(t *testing.T, candidate, request time.Duration) {
 	t.Helper()
 	oldC, oldR := candidateFailoverBudget, requestFailoverBudget
 	candidateFailoverBudget, requestFailoverBudget = candidate, request
 	t.Cleanup(func() { candidateFailoverBudget, requestFailoverBudget = oldC, oldR })
 }
-
-// extraCfg builds a one-tier OpenAI-style config for raw upstream URLs.
-// The suffix is appended verbatim, e.g. `,"timeouts":{"candidate_seconds":1}`.
 func extraCfg(t *testing.T, kind, suffix string, urls ...string) string {
 	t.Helper()
 	keys := []string{"TEST_KEY_A", "TEST_KEY_B", "TEST_KEY_C"}
@@ -45,8 +39,6 @@ func extraCfg(t *testing.T, kind, suffix string, urls ...string) string {
 	return `{"listen":"127.0.0.1:0","tiers":[{"name":"t","providers":[` + strings.Join(providers, ",") +
 		`]}],"rtk":{"enabled":false},"cache":{"enabled":false}` + suffix + `}`
 }
-
-// fixedUpstream answers every request with the same status, headers and body.
 func fixedUpstream(t *testing.T, status int, ct, retryAfter, body string) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -62,14 +54,12 @@ func fixedUpstream(t *testing.T, status int, ct, retryAfter, body string) string
 	t.Cleanup(srv.Close)
 	return srv.URL
 }
-
 func hangHeaders(_ http.ResponseWriter, r *http.Request) {
 	select {
 	case <-r.Context().Done():
 	case <-time.After(2 * time.Second):
 	}
 }
-
 func bodyFor(model string, stream bool) []byte {
 	doc := map[string]any{
 		"model":    model,
@@ -81,7 +71,6 @@ func bodyFor(model string, stream bool) []byte {
 	b, _ := json.Marshal(doc)
 	return b
 }
-
 func mustContain(t *testing.T, data []byte, subs ...string) {
 	t.Helper()
 	for _, sub := range subs {
@@ -90,7 +79,6 @@ func mustContain(t *testing.T, data []byte, subs ...string) {
 		}
 	}
 }
-
 func attemptProviders(t *testing.T, data []byte) []string {
 	t.Helper()
 	var doc struct {
@@ -113,7 +101,6 @@ func attemptProviders(t *testing.T, data []byte) []string {
 	}
 	return out
 }
-
 func TestExtraFailoverBudget(t *testing.T) {
 	t.Run("stalled candidate abandoned", func(t *testing.T) {
 		setTestBudgets(t, 25*time.Millisecond, 300*time.Millisecond)
@@ -121,7 +108,6 @@ func TestExtraFailoverBudget(t *testing.T) {
 		t.Cleanup(stalled.Close)
 		good := fixedUpstream(t, 200, "application/json", "", `{"id":"ok","object":"chat.completion","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
 		base, _ := testEnv(t, extraCfg(t, "openai", "", stalled.URL, good))
-
 		start := time.Now()
 		resp, data := post(t, base, "/v1/chat/completions", chatBody(false, ""))
 		if resp.StatusCode != 200 || resp.Header.Get("X-Llrouter-Provider") != "p1" {
@@ -132,7 +118,6 @@ func TestExtraFailoverBudget(t *testing.T) {
 			t.Fatalf("header stall waited %v; the candidate slice must bound it", elapsed)
 		}
 	})
-
 	t.Run("all stalled", func(t *testing.T) {
 		setTestBudgets(t, 20*time.Millisecond, 100*time.Millisecond)
 		a := httptest.NewServer(http.HandlerFunc(hangHeaders))
@@ -140,7 +125,6 @@ func TestExtraFailoverBudget(t *testing.T) {
 		b := httptest.NewServer(http.HandlerFunc(hangHeaders))
 		t.Cleanup(b.Close)
 		base, _ := testEnv(t, extraCfg(t, "openai", "", a.URL, b.URL))
-
 		start := time.Now()
 		resp, data := post(t, base, "/v1/chat/completions", chatBody(false, ""))
 		if resp.StatusCode != 503 {
@@ -150,7 +134,6 @@ func TestExtraFailoverBudget(t *testing.T) {
 			t.Fatalf("two hung providers took %v; failover budgets must bound them", elapsed)
 		}
 	})
-
 	t.Run("all overloaded single round", func(t *testing.T) {
 		setTestBudgets(t, 50*time.Millisecond, 300*time.Millisecond)
 		var mu sync.Mutex
@@ -169,7 +152,6 @@ func TestExtraFailoverBudget(t *testing.T) {
 		b := httptest.NewServer(overloaded("b"))
 		t.Cleanup(b.Close)
 		base, _ := testEnv(t, extraCfg(t, "openai", "", a.URL, b.URL))
-
 		start := time.Now()
 		resp, data := post(t, base, "/v1/chat/completions", chatBody(false, ""))
 		if resp.StatusCode != 503 || resp.Header.Get("Retry-After") != "1" {
@@ -189,7 +171,6 @@ func TestExtraFailoverBudget(t *testing.T) {
 			t.Fatalf("all-overloaded round slept: %v", elapsed)
 		}
 	})
-
 	t.Run("budget exhausted", func(t *testing.T) {
 		setTestBudgets(t, time.Nanosecond, time.Nanosecond)
 		a := fixedUpstream(t, 200, "application/json", "", `{}`)
@@ -202,7 +183,6 @@ func TestExtraFailoverBudget(t *testing.T) {
 		mustContain(t, data, "failover_budget")
 	})
 }
-
 func TestExtraAdaptiveExtensionKeepsSlowUpstream(t *testing.T) {
 	if candidateFailoverBudget != DefaultCandidateFailoverBudget || requestFailoverBudget != DefaultRequestFailoverBudget {
 		t.Fatal("package budgets not at defaults; the adaptive path requires them")
@@ -215,7 +195,6 @@ func TestExtraAdaptiveExtensionKeepsSlowUpstream(t *testing.T) {
 	t.Cleanup(slow.Close)
 	base, _ := testEnv(t, extraCfg(t, "openai",
 		`,"timeouts":{"candidate_seconds":1,"extension_seconds":1,"header_seconds":2}`, slow.URL))
-
 	start := time.Now()
 	resp, data := post(t, base, "/v1/chat/completions", chatBody(false, ""))
 	if resp.StatusCode != 200 {
@@ -225,14 +204,12 @@ func TestExtraAdaptiveExtensionKeepsSlowUpstream(t *testing.T) {
 		t.Fatalf("slow provider answered after %v; the extension should have waited past the 1s slice", elapsed)
 	}
 }
-
 func missingKeyCfg(p0, p1 string) string {
 	return `{"listen":"127.0.0.1:0","tiers":[{"name":"t","providers":[` +
 		`{"name":"p0","kind":"openai","base_url":"` + p0 + `/v1","api_key_env":"TEST_KEY_MISSING","models":["m"]},` +
 		`{"name":"p1","kind":"openai","base_url":"` + p1 + `/v1","api_key_env":"TEST_KEY_B","models":["m"]}` +
 		`]}],"rtk":{"enabled":false},"cache":{"enabled":false}}`
 }
-
 func TestExtraMissingProviderKey(t *testing.T) {
 	t.Run("failover without cooldown", func(t *testing.T) {
 		m := mockServers(t, "p0", "p1")
@@ -251,7 +228,6 @@ func TestExtraMissingProviderKey(t *testing.T) {
 			}
 		}
 	})
-
 	t.Run("streaming failover", func(t *testing.T) {
 		m := mockServers(t, "p0", "p1")
 		base, _ := testEnv(t, missingKeyCfg(m["p0"].URL(), m["p1"].URL()))
@@ -264,7 +240,6 @@ func TestExtraMissingProviderKey(t *testing.T) {
 			t.Fatalf("upstream calls p0=%d p1=%d, want 0/1", m["p0"].Requests(), m["p1"].Requests())
 		}
 	})
-
 	t.Run("all missing", func(t *testing.T) {
 		m := mockServers(t, "p0", "p1")
 		cfg := `{"listen":"127.0.0.1:0","tiers":[{"name":"t","providers":[` +
@@ -287,7 +262,6 @@ func TestExtraMissingProviderKey(t *testing.T) {
 		}
 	})
 }
-
 func unknownCfg(t *testing.T, forward bool, ms ...*mock.Server) string {
 	t.Helper()
 	keys := []string{"TEST_KEY_A", "TEST_KEY_B", "TEST_KEY_C"}
@@ -299,7 +273,6 @@ func unknownCfg(t *testing.T, forward bool, ms ...*mock.Server) string {
 	return `{"listen":"127.0.0.1:0","tiers":[{"name":"t","providers":[` + strings.Join(providers, ",") +
 		`]}],"rtk":{"enabled":false},"cache":{"enabled":false},"forward_unknown":` + fmt.Sprint(forward) + `}`
 }
-
 func TestExtraForwardUnknown(t *testing.T) {
 	t.Run("strict rejects unlisted", func(t *testing.T) {
 		m := mockServers(t, "a")
@@ -312,7 +285,6 @@ func TestExtraForwardUnknown(t *testing.T) {
 			t.Fatalf("strict mode contacted upstream %d times", n)
 		}
 	})
-
 	t.Run("wildcard forwards unlisted", func(t *testing.T) {
 		m := mockServers(t, "a")
 		base, _ := testEnv(t, unknownCfg(t, true, m["a"]))
@@ -325,7 +297,6 @@ func TestExtraForwardUnknown(t *testing.T) {
 			t.Fatalf("wildcard upstream calls = %d, want 1", n)
 		}
 	})
-
 	t.Run("listed cooling model is not wildcarded", func(t *testing.T) {
 		m := mockServers(t, "a", "b")
 		providers := `{"name":"a","kind":"openai","base_url":"` + m["a"].URL() + `/v1","api_key_env":"TEST_KEY_A","models":["m"]},` +
@@ -349,10 +320,8 @@ func TestExtraForwardUnknown(t *testing.T) {
 		}
 	})
 }
-
 func TestExtraPassthrough(t *testing.T) {
 	const passBody = `{"error":{"message":"maximum context length is 1048576 tokens","type":"invalid_request_error"}}`
-
 	t.Run("client error verbatim", func(t *testing.T) {
 		up := fixedUpstream(t, http.StatusBadRequest, "application/json", "7", passBody)
 		base, _ := testEnv(t, extraCfg(t, "openai", "", up))
@@ -369,7 +338,6 @@ func TestExtraPassthrough(t *testing.T) {
 			}
 		}
 	})
-
 	t.Run("empty success body", func(t *testing.T) {
 		up := fixedUpstream(t, http.StatusOK, "application/json", "", "")
 		base, _ := testEnv(t, extraCfg(t, "openai", "", up))
@@ -379,14 +347,12 @@ func TestExtraPassthrough(t *testing.T) {
 		}
 	})
 }
-
 func responsesCfg(t *testing.T, kind string, m *mock.Server) string {
 	t.Helper()
 	return `{"listen":"127.0.0.1:0","tiers":[{"name":"t","providers":[{"name":"a","kind":"` + kind +
 		`","base_url":"` + m.URL() + `/v1","api_key_env":"TEST_KEY_A","models":["m"]}]}],` +
 		`"rtk":{"enabled":false},"cache":{"enabled":false}}`
 }
-
 func TestExtraResponses(t *testing.T) {
 	t.Run("non-streaming translated and wrapped", func(t *testing.T) {
 		m := mockServers(t, "a")
@@ -431,7 +397,6 @@ func TestExtraResponses(t *testing.T) {
 			t.Fatalf("wrapped response = %+v (%s)", env, data)
 		}
 	})
-
 	t.Run("streaming event sequence", func(t *testing.T) {
 		m := mockServers(t, "a")
 		m["a"].SetStream(true)
@@ -445,7 +410,6 @@ func TestExtraResponses(t *testing.T) {
 			"response.output_text.delta", "response.completed", "[DONE]",
 			`"output_tokens":8`, `"status":"completed"`)
 	})
-
 	t.Run("anthropic and gemini rejected without relay", func(t *testing.T) {
 		for _, kind := range []string{"anthropic", "gemini"} {
 			m := mockServers(t, kind)
@@ -460,7 +424,6 @@ func TestExtraResponses(t *testing.T) {
 		}
 	})
 }
-
 func TestExtraGeminiNonStreaming(t *testing.T) {
 	m := mockServers(t, "g")
 	m["g"].SetGemini(true)
@@ -490,10 +453,8 @@ func TestExtraGeminiNonStreaming(t *testing.T) {
 		t.Fatalf("translated gemini response = %+v (%s)", doc, data)
 	}
 }
-
 func TestExtraStreamClientErrors(t *testing.T) {
 	const contextBody = `{"error":{"message":"This model's maximum context length is 1048576 tokens","type":"invalid_request_error"}}`
-
 	t.Run("upstream 4xx surfaces", func(t *testing.T) {
 		m := mockServers(t, "a")
 		m["a"].SetFail(http.StatusBadRequest)
@@ -507,7 +468,6 @@ func TestExtraStreamClientErrors(t *testing.T) {
 			t.Fatalf("client error advertised Retry-After: %v", resp.Header)
 		}
 	})
-
 	t.Run("all failed carries attempts", func(t *testing.T) {
 		m := mockServers(t, "a", "b")
 		m["a"].SetFail(http.StatusServiceUnavailable)
@@ -524,14 +484,11 @@ func TestExtraStreamClientErrors(t *testing.T) {
 			t.Fatalf("attempts = %v, want 2: %s", got, data)
 		}
 	})
-
 	t.Run("client disconnect does not panic or cache", func(t *testing.T) {
 		m := mockServers(t, "a")
 		t.Setenv("TEST_KEY_A", "test-key-a")
 		base, h, _ := serveGateway(t, loadTestStore(t, buildMockConfig(t, "openai", m)))
 		req := Request{Body: chatBody(true, ""), Path: "/v1/chat/completions", Header: http.Header{}}
-		// Writing to a gone client must not panic. The returned error may carry
-		// the already-written outcome; only the absence of a panic matters here.
 		_, _ = h.pipeline.Stream(context.Background(), req, &failWriter{header: make(http.Header)})
 		resp, data := post(t, base, "/v1/chat/completions", chatBody(true, ""))
 		if resp.StatusCode != 200 || !strings.Contains(string(data), "from-a") {
@@ -552,7 +509,6 @@ func (f *failWriter) Header() http.Header       { return f.header }
 func (f *failWriter) WriteHeader(int)           {}
 func (f *failWriter) Write([]byte) (int, error) { return 0, errors.New("client gone") }
 func (f *failWriter) Flush()                    {}
-
 func TestExtraAuthRefresh(t *testing.T) {
 	m := mockServers(t, "a")
 	t.Setenv("ROT_KEY", "old-secret")
@@ -567,7 +523,6 @@ func TestExtraAuthRefresh(t *testing.T) {
 	}
 	base, _, _ := serveGateway(t, st)
 	m["a"].SetFailOnce(http.StatusUnauthorized)
-
 	resp, data := post(t, base, "/v1/chat/completions", chatBody(false, ""))
 	if resp.StatusCode != 200 {
 		t.Fatalf("refresh retry = %d: %s", resp.StatusCode, data)
@@ -585,7 +540,6 @@ func TestExtraAuthRefresh(t *testing.T) {
 		}
 	}
 }
-
 func TestExtraStreamingCache(t *testing.T) {
 	t.Run("replay is byte-identical", func(t *testing.T) {
 		m := mockServers(t, "a")
@@ -603,7 +557,6 @@ func TestExtraStreamingCache(t *testing.T) {
 			t.Fatalf("upstream calls = %d, want 1", n)
 		}
 	})
-
 	t.Run("aborted stream is not cached", func(t *testing.T) {
 		m := mockServers(t, "a")
 		m["a"].SetAbortMid(true)
@@ -622,7 +575,6 @@ func TestExtraStreamingCache(t *testing.T) {
 		}
 	})
 }
-
 func TestExtraPromptCacheInjection(t *testing.T) {
 	body := []byte(`{"model":"m","system":"You are helpful.","messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`)
 	for _, enabled := range []bool{true, false} {
@@ -630,7 +582,7 @@ func TestExtraPromptCacheInjection(t *testing.T) {
 			m := mockServers(t, "a")
 			cfg := `{"listen":"127.0.0.1:0","tiers":[{"name":"t","providers":[{"name":"a","kind":"anthropic","base_url":"` +
 				m["a"].URL() + `/v1","api_key_env":"TEST_KEY_A","models":["m"]}]}],"rtk":{"enabled":false},` +
-				`"cache":{"enabled":true,"prefix_order":false,"prompt_cache":` + fmt.Sprint(enabled) + `}}`
+				`"cache":{"enabled":true,"prompt_cache":` + fmt.Sprint(enabled) + `}}`
 			base, _ := testEnv(t, cfg)
 			resp, data := post(t, base, "/v1/messages", body)
 			if resp.StatusCode != 200 {

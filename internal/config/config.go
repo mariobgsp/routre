@@ -29,12 +29,10 @@ type Provider struct {
 	PriceOut  float64  `json:"price_out,omitempty"`
 	MaxTokens int64    `json:"max_tokens,omitempty"`
 }
-
 type Tier struct {
 	Name      string     `json:"name"`
 	Providers []Provider `json:"providers"`
 }
-
 type RTKConfig struct {
 	Enabled   bool   `json:"enabled"`
 	MinBytes  int    `json:"min_bytes"`
@@ -43,7 +41,6 @@ type RTKConfig struct {
 	ScanBytes int    `json:"scan_bytes,omitempty"`
 	BudgetMS  int    `json:"budget_ms,omitempty"`
 }
-
 type CacheConfig struct {
 	Enabled     bool  `json:"enabled"`
 	MaxEntries  int   `json:"max_entries"`
@@ -52,7 +49,6 @@ type CacheConfig struct {
 	SlidingTTL  bool  `json:"sliding_ttl,omitempty"`
 	PromptCache bool  `json:"prompt_cache,omitempty"`
 }
-
 type TimeoutsConfig struct {
 	CandidateSeconds  int `json:"candidate_seconds,omitempty"`
 	RequestSeconds    int `json:"request_seconds,omitempty"`
@@ -78,12 +74,10 @@ type PersistConfig struct {
 	Dir             string `json:"dir,omitempty"`
 	IntervalSeconds int    `json:"interval_seconds,omitempty"`
 }
-
 type AuthConfig struct {
 	SecretEnv string `json:"secret_env,omitempty"`
 	Header    string `json:"header,omitempty"`
 }
-
 type Config struct {
 	Listen         string             `json:"listen"`
 	LogLevel       string             `json:"log_level"`
@@ -100,7 +94,6 @@ type Config struct {
 	ForwardUnknown bool               `json:"forward_unknown"`
 	Budgets        map[string]float64 `json:"budgets,omitempty"`
 }
-
 type HealthCheckConfig struct {
 	Enabled         bool   `json:"enabled"`
 	IntervalSeconds int    `json:"interval_seconds"`
@@ -114,13 +107,11 @@ func Default() Config {
 		Timeouts: TimeoutsConfig{CandidateSeconds: 45, RequestSeconds: 180, HeaderSeconds: 120, ExtensionSeconds: 45, GenerationSeconds: 300},
 		Persist:  PersistConfig{Enabled: true, IntervalSeconds: 60}}
 }
-
 func def(p *int, v int) {
 	if *p == 0 {
 		*p = v
 	}
 }
-
 func (c *Config) Validate() error {
 	if c.Listen == "" {
 		return fmt.Errorf("config: listen address is empty")
@@ -164,7 +155,6 @@ func (c *Config) Validate() error {
 }
 
 type Reconfigurable interface{ Reconfigure(Config) }
-
 type Store struct {
 	mu              sync.RWMutex
 	path            string
@@ -173,19 +163,15 @@ type Store struct {
 	reconfigurables []Reconfigurable
 }
 
-func NewStore(path string) *Store { return &Store{path: path, cfg: Default()} }
-
+func NewStore(path string) *Store          { return &Store{path: path, cfg: Default()} }
 func (s *Store) SetOnLoad(fn func(Config)) { s.mu.Lock(); s.onLoad = fn; s.mu.Unlock() }
-
 func (s *Store) Register(r Reconfigurable) {
 	s.mu.Lock()
 	s.reconfigurables = append(s.reconfigurables, r)
 	s.mu.Unlock()
 }
-
 func (s *Store) Load() error   { return s.load("load") }
 func (s *Store) Reload() error { return s.load("reload") }
-
 func (s *Store) load(what string) error {
 	if err := LoadEnvFile(EnvFilePath(s.path)); err != nil {
 		return err
@@ -217,15 +203,12 @@ func (s *Store) load(what string) error {
 	}
 	return nil
 }
-
 func (s *Store) Get() Config {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.cfg
 }
-
 func (s *Store) Path() string { return s.path }
-
 func (s *Store) Save(cfg Config) error {
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -246,7 +229,6 @@ func (s *Store) Save(cfg Config) error {
 	}
 	return s.Load()
 }
-
 func MergeModelIDs(existing, discovered []string) (merged, added []string) {
 	seen := make(map[string]bool, len(existing)+len(discovered))
 	merged = append([]string(nil), existing...)
@@ -277,7 +259,6 @@ func envKV(raw string) (k, v string, ok bool) {
 	}
 	return k, v, true
 }
-
 func LoadEnvFile(path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -303,9 +284,7 @@ func LoadEnvFile(path string) error {
 	}
 	return nil
 }
-
 func EnvFilePath(cfgPath string) string { return filepath.Join(filepath.Dir(cfgPath), envFileName) }
-
 func SetEnvFileValue(path, key, value string) error {
 	if key == "" || strings.ContainsAny(key, "\n=") {
 		return fmt.Errorf("env: invalid key %q", key)
@@ -337,7 +316,6 @@ func SetEnvFileValue(path, key, value string) error {
 	}
 	return os.Rename(tmp, path)
 }
-
 func EnvFileValue(path, key string) (string, bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

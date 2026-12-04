@@ -26,7 +26,6 @@ func TestRecordAggregationAndCost(t *testing.T) {
 		t.Fatalf("cost=%v saved=%v", r.CostUSD, r.SavedUSD)
 	}
 }
-
 func TestRecordFullCacheSavings(t *testing.T) {
 	s := New("")
 	p := Prices{InputPerMillion: 1, OutputPerMillion: 4}
@@ -39,7 +38,6 @@ func TestRecordFullCacheSavings(t *testing.T) {
 		t.Fatalf("net savings = %v", got)
 	}
 }
-
 func TestPersistenceAndJSONShape(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "usage.json")
 	s := New(p)
@@ -63,7 +61,6 @@ func TestPersistenceAndJSONShape(t *testing.T) {
 		t.Fatalf("round trip = %+v", rows)
 	}
 }
-
 func TestRowCap(t *testing.T) {
 	s := New("")
 	s.SetReservedModels([]string{"real-model"})

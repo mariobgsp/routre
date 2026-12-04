@@ -2,11 +2,10 @@ package proxy
 
 import (
 	"bytes"
-	"strings"
-	"testing"
-
 	"github.com/mariobgsp/routre/internal/cache"
 	"github.com/mariobgsp/routre/internal/rtk"
+	"strings"
+	"testing"
 )
 
 func TestEnvelopeKeyIsBodyHash(t *testing.T) {
@@ -20,7 +19,6 @@ func TestEnvelopeKeyIsBodyHash(t *testing.T) {
 		t.Fatalf("requested = %q, want m", env.requested)
 	}
 }
-
 func TestEnvelopeRTKNeverGrows(t *testing.T) {
 	raw := fixtureJSStyleBody(t, 256<<10, nextFixtureNonce())
 	env := newEnvelope(raw)
@@ -34,7 +32,6 @@ func TestEnvelopeRTKNeverGrows(t *testing.T) {
 		t.Fatalf("rtkSaved = %d, want > 0", env.rtkSaved)
 	}
 }
-
 func TestEnvelopeMalformedFallsBackToBytes(t *testing.T) {
 	raw := []byte(`{"model":`)
 	env := newEnvelope(raw)

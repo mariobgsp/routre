@@ -34,7 +34,6 @@ var global struct {
 }
 
 func SetPath(path string) { global.Lock(); global.path = path; global.Unlock() }
-
 func Write(e Entry) {
 	global.Lock()
 	path := global.path

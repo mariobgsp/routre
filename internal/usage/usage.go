@@ -9,9 +9,8 @@ import (
 )
 
 type Row struct {
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
-
+	Provider            string  `json:"provider"`
+	Model               string  `json:"model"`
 	PromptTokens        int64   `json:"prompt_tokens"`
 	CompletionTokens    int64   `json:"completion_tokens"`
 	RTKSavedTokens      int64   `json:"rtk_saved_tokens"`
@@ -36,7 +35,6 @@ func (r *Row) Add(o Row) {
 	r.SavedUSD += o.SavedUSD
 	r.Requests += o.Requests
 }
-
 func (r *Row) TotalTokens() int64      { return r.PromptTokens + r.CompletionTokens }
 func (r *Row) TotalSavedTokens() int64 { return r.RTKSavedTokens + r.CacheSavedTokens }
 
@@ -44,7 +42,6 @@ type Prices struct {
 	InputPerMillion  float64 `json:"input_per_million,omitempty"`
 	OutputPerMillion float64 `json:"output_per_million,omitempty"`
 }
-
 type Store struct {
 	mu       sync.Mutex
 	rows     map[string]*Row
@@ -57,7 +54,6 @@ const maxRows = 512
 func New(path string) *Store {
 	return &Store{rows: make(map[string]*Row), path: path, reserved: map[string]struct{}{}}
 }
-
 func (s *Store) SetReservedModels(models []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -71,7 +67,6 @@ func (s *Store) SetReservedModels(models []string) {
 		s.foldLocked(maxRows)
 	}
 }
-
 func Load(path string) (*Store, error) {
 	s := New(path)
 	data, err := os.ReadFile(path)
@@ -92,9 +87,7 @@ func Load(path string) (*Store, error) {
 	}
 	return s, nil
 }
-
 func keyOf(provider, model string) string { return provider + "\x00" + model }
-
 func (s *Store) foldRowLocked(k string, r *Row) {
 	ok := keyOf(r.Provider, "_other")
 	other := s.rows[ok]
@@ -105,7 +98,6 @@ func (s *Store) foldRowLocked(k string, r *Row) {
 	other.Add(*r)
 	delete(s.rows, k)
 }
-
 func (s *Store) foldLocked(target int) {
 	for k, r := range s.rows {
 		if len(s.rows) <= target {
@@ -120,7 +112,6 @@ func (s *Store) foldLocked(target int) {
 		s.foldRowLocked(k, r)
 	}
 }
-
 func (s *Store) rowFor(provider, model string) *Row {
 	k := keyOf(provider, model)
 	if r, ok := s.rows[k]; ok {
@@ -141,11 +132,9 @@ func (s *Store) rowFor(provider, model string) *Row {
 	s.rows[k] = r
 	return r
 }
-
 func (s *Store) Record(provider, model string, prompt, completion int64, rtkSaved, cacheSaved int64, p Prices, providerReportedCost float64) {
 	s.RecordFull(provider, model, prompt, completion, rtkSaved, cacheSaved, 0, 0, p, providerReportedCost)
 }
-
 func (s *Store) RecordFull(provider, model string, prompt, completion int64, rtkSaved, cacheSaved, cacheRead, cacheCreation int64, p Prices, providerReportedCost float64) {
 	cost := float64(prompt)/1e6*p.InputPerMillion + float64(completion)/1e6*p.OutputPerMillion
 	saved := float64(rtkSaved)/1e6*p.InputPerMillion + float64(cacheSaved)/1e6*p.OutputPerMillion
@@ -165,7 +154,6 @@ func (s *Store) RecordFull(provider, model string, prompt, completion int64, rtk
 	})
 	s.mu.Unlock()
 }
-
 func (s *Store) Snapshot() []Row {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -175,7 +163,6 @@ func (s *Store) Snapshot() []Row {
 	}
 	return out
 }
-
 func (s *Store) Save() error {
 	if s.path == "" {
 		return nil

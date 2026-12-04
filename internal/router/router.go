@@ -1,4 +1,3 @@
-// Package router selects providers by tier with failover and cooldowns.
 package router
 
 import (
@@ -62,7 +61,6 @@ func (r *Router) ReportFailure(p *ProviderState, class ErrClass) { r.reportFailu
 func (r *Router) ReportFailureWithBackoff(p *ProviderState, class ErrClass, retryAfter time.Duration) {
 	r.reportFailure(p, class, retryAfter)
 }
-
 func (r *Router) reportFailure(p *ProviderState, class ErrClass, retryAfter time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -116,7 +114,6 @@ func (r *Router) Status() []Status {
 func providerInstanceKey(name, kind, baseURL string) string {
 	return name + "\x00" + kind + "\x00" + baseURL
 }
-
 func (r *Router) Reset(tiers []TierInput, policy CooldownPolicy) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -154,7 +151,6 @@ func (r *Router) SetForwardUnknown(v bool) {
 	defer r.mu.Unlock()
 	r.forwardUnknown = v
 }
-
 func SetDebug(bool, any) {}
 
 var errMidStream = errors.New("stream aborted after first byte")
@@ -190,7 +186,6 @@ type CooldownPolicy struct {
 func DefaultCooldownPolicy() CooldownPolicy {
 	return CooldownPolicy{Base: 2 * time.Second, Max: 5 * time.Minute, MaxHits: 30}
 }
-
 func Classify(err error) ErrClass {
 	if err == nil {
 		return ErrClient
@@ -213,7 +208,6 @@ func Classify(err error) ErrClass {
 	}
 	return ErrNetwork
 }
-
 func ClassifyStatusBody(status int, body []byte) ErrClass {
 	c := ErrClient
 	switch {

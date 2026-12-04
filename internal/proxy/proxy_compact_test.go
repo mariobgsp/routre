@@ -5,6 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/mariobgsp/routre/internal/config"
+	"github.com/mariobgsp/routre/internal/keystore"
+	"github.com/mariobgsp/routre/internal/mock"
+	"github.com/mariobgsp/routre/internal/reqlog"
+	"github.com/mariobgsp/routre/internal/tokenize"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,12 +19,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/mariobgsp/routre/internal/config"
-	"github.com/mariobgsp/routre/internal/keystore"
-	"github.com/mariobgsp/routre/internal/mock"
-	"github.com/mariobgsp/routre/internal/reqlog"
-	"github.com/mariobgsp/routre/internal/tokenize"
 )
 
 func mustStatus(t *testing.T, resp *http.Response, want int) {
@@ -28,7 +27,6 @@ func mustStatus(t *testing.T, resp *http.Response, want int) {
 		t.Fatalf("status = %d, want %d", resp.StatusCode, want)
 	}
 }
-
 func uiReq(t *testing.T, method, url string, body []byte, host, origin string) *http.Response {
 	t.Helper()
 	req, err := http.NewRequest(method, url, bytes.NewReader(body))
@@ -49,7 +47,6 @@ func uiReq(t *testing.T, method, url string, body []byte, host, origin string) *
 	resp.Body.Close()
 	return resp
 }
-
 func TestAuth(t *testing.T) {
 	t.Setenv("AUTH_KEY", "super-secret")
 	h := &Handlers{Cfg: loadTestStore(t, `{"listen":"127.0.0.1:0","auth":{"secret_env":"AUTH_KEY","header":"X-Routre-Key"}}`), Keys: keystore.New()}
@@ -94,7 +91,6 @@ func TestAuth(t *testing.T) {
 		t.Fatal("constant-time equality mismatch")
 	}
 }
-
 func TestUI(t *testing.T) {
 	st := loadTestStore(t, `{"listen":"127.0.0.1:0","tiers":[]}`)
 	base, _, _ := serveGateway(t, st)
@@ -143,7 +139,6 @@ func TestUI(t *testing.T) {
 		t.Fatalf("env perms %o", fi.Mode().Perm())
 	}
 }
-
 func TestUsageSniffer(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -167,7 +162,6 @@ func TestUsageSniffer(t *testing.T) {
 		}
 	}
 }
-
 func TestResponsesSanitizeAndCacheability(t *testing.T) {
 	for _, in := range []string{
 		`{"model":"m","previous_response_id":"r1","input":[{"type":"reasoning","encrypted_content":"x"},{"type":"message","role":"user","content":"hi"}]}`,
@@ -196,7 +190,6 @@ func TestResponsesSanitizeAndCacheability(t *testing.T) {
 		t.Fatal("reasoning-state error classification wrong")
 	}
 }
-
 func TestNoExactWholeBodyCountOnRequestPath(t *testing.T) {
 	up, err := mock.New("a")
 	if err != nil {
@@ -231,7 +224,6 @@ func TestNoExactWholeBodyCountOnRequestPath(t *testing.T) {
 		t.Fatalf("exact count of %d bytes ran on the request path (cap %d)", maxLen, tokenize.ExactLimit)
 	}
 }
-
 func routeOnce(t *testing.T, h *Handlers, body []byte) (*httptest.ResponseRecorder, reqlog.Entry) {
 	t.Helper()
 	logPath := filepath.Join(t.TempDir(), "req.jsonl")
@@ -253,7 +245,6 @@ func routeOnce(t *testing.T, h *Handlers, body []byte) (*httptest.ResponseRecord
 	}
 	return rec, e
 }
-
 func TestRouteLogsAfterResponseOnEveryPath(t *testing.T) {
 	h := delayedGateway(t, 10*time.Millisecond)
 	rec, e := routeOnce(t, h, chatBody(false, grepShapedContent(0, 1)))
@@ -273,7 +264,6 @@ func TestRouteLogsAfterResponseOnEveryPath(t *testing.T) {
 		t.Fatalf("Stream phases = %+v err %v", phases, err)
 	}
 }
-
 func delayedGateway(t *testing.T, delay time.Duration) *Handlers {
 	t.Helper()
 	up, err := mock.New("a")
@@ -288,7 +278,6 @@ func delayedGateway(t *testing.T, delay time.Duration) *Handlers {
 	_, h, _ := serveGateway(t, loadTestStore(t, buildMockConfig(t, "openai", map[string]*mock.Server{"a": up})))
 	return h
 }
-
 func TestConcurrentRequestsPhaseIsolation(t *testing.T) {
 	const workers, perWorker, delayMS = 16, 4, 10
 	h := delayedGateway(t, delayMS*time.Millisecond)

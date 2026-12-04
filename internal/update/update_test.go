@@ -20,7 +20,6 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
-
 func makeTar(t *testing.T, name string, payload []byte) []byte {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
@@ -32,7 +31,6 @@ func makeTar(t *testing.T, name string, payload []byte) []byte {
 	must(t, gz.Close())
 	return buf.Bytes()
 }
-
 func serveRelease(t *testing.T, payload []byte, badChecksum bool) *Release {
 	asset := assetName()
 	mux := http.NewServeMux()
@@ -47,7 +45,6 @@ func serveRelease(t *testing.T, payload []byte, badChecksum bool) *Release {
 	t.Cleanup(srv.Close)
 	return &Release{Tag: "v9.9.9", AssetURL: srv.URL + "/" + asset, ChecksumURL: srv.URL + "/checksums.txt"}
 }
-
 func TestApplyReplacesBinaryAtomically(t *testing.T) {
 	payload := []byte("#!/bin/sh\necho new-binary\n")
 	rel := serveRelease(t, makeTar(t, "routre", payload), false)
@@ -68,7 +65,6 @@ func TestApplyReplacesBinaryAtomically(t *testing.T) {
 		t.Fatalf("leftover artifacts: %v", entries)
 	}
 }
-
 func TestApplyAbortsOnChecksumMismatch(t *testing.T) {
 	rel := serveRelease(t, makeTar(t, "routre", []byte("new")), true)
 	dir := t.TempDir()
@@ -85,13 +81,11 @@ func TestApplyAbortsOnChecksumMismatch(t *testing.T) {
 		t.Fatalf("old binary disturbed: %q", got)
 	}
 }
-
 func TestExtractBinaryMissingEntry(t *testing.T) {
 	if _, err := extractBinary(bytes.NewReader(makeTar(t, "other-file", []byte("hi")))); err == nil {
 		t.Fatal("expected missing-entry error")
 	}
 }
-
 func TestVersionAndTag(t *testing.T) {
 	for loc, want := range map[string]string{
 		"https://github.com/o/r/releases/tag/v1.2.3":                          "v1.2.3",

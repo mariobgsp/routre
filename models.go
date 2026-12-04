@@ -4,11 +4,10 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/mariobgsp/routre/internal/config"
 	"log"
 	"os"
 	"sort"
-
-	"github.com/mariobgsp/routre/internal/config"
 )
 
 func cmdModels(args []string, logger *log.Logger) error {
@@ -22,7 +21,6 @@ func cmdModels(args []string, logger *log.Logger) error {
 	}
 	return cmdModelsSync(args[1:], logger, args[0] == "diff")
 }
-
 func cmdModelsSync(args []string, logger *log.Logger, dryRunForced bool) error {
 	fs := flag.NewFlagSet("models sync", flag.ContinueOnError)
 	cfgPath := fs.String("config", "config.json", "path to config file")
@@ -43,7 +41,6 @@ func cmdModelsSync(args []string, logger *log.Logger, dryRunForced bool) error {
 	if len(cfg.Tiers) == 0 {
 		return fmt.Errorf("no tiers configured (run `routre setup`)")
 	}
-
 	rtr := buildRouter(cfg)
 	failed := map[string]bool{}
 	rtr.DiscoverModels(nil, func(name string, err error) {
@@ -54,7 +51,6 @@ func cmdModelsSync(args []string, logger *log.Logger, dryRunForced bool) error {
 	for _, s := range rtr.Status() {
 		live[s.Provider] = append([]string(nil), s.Models...)
 	}
-
 	type diffEntry struct {
 		Provider string   `json:"provider"`
 		Added    []string `json:"added"`
@@ -93,7 +89,6 @@ func cmdModelsSync(args []string, logger *log.Logger, dryRunForced bool) error {
 			diffs = append(diffs, entry)
 		}
 	}
-
 	if *asJSON {
 		b, _ := json.MarshalIndent(map[string]any{
 			"dry_run": *dryRun, "prune": *prune,
@@ -116,7 +111,6 @@ func cmdModelsSync(args []string, logger *log.Logger, dryRunForced bool) error {
 	fmt.Printf("wrote %s — %d added, %d removed\n", *cfgPath, totalAdded, totalRemoved)
 	return nil
 }
-
 func diffIDs(after, before []string) (added, removed []string) {
 	oldSet := make(map[string]bool, len(before))
 	for _, m := range before {
@@ -138,7 +132,6 @@ func diffIDs(after, before []string) (added, removed []string) {
 	sort.Strings(removed)
 	return added, removed
 }
-
 func persistDiscoveredModels(st *config.Store, live map[string][]string, logger *log.Logger) int {
 	cfg := st.Get()
 	tiers := make([]config.Tier, len(cfg.Tiers))

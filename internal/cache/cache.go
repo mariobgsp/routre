@@ -7,12 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/mariobgsp/routre/internal/config"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
-
-	"github.com/mariobgsp/routre/internal/config"
 )
 
 type MissReason string
@@ -30,17 +29,12 @@ type Entry struct {
 	CompletionTokens int64
 	SSE              bool
 }
-
 type Config struct {
 	Enabled    bool  `json:"enabled"`
 	MaxEntries int   `json:"max_entries"`
 	TTLSeconds int64 `json:"ttl_seconds"`
 	MaxBytes   int64 `json:"max_bytes"`
 	SlidingTTL bool  `json:"sliding_ttl"`
-}
-
-func DefaultConfig() Config {
-	return Config{Enabled: true, MaxEntries: 16384, TTLSeconds: 604800, MaxBytes: 128 << 20, SlidingTTL: true}
 }
 
 const MaxSingleEntryBytes = 8 << 20
@@ -52,7 +46,6 @@ type Cache struct {
 	m    map[string]*list.Element
 	size int
 }
-
 type item struct {
 	key string
 	e   Entry
@@ -62,20 +55,14 @@ type item struct {
 func New(cfg Config) *Cache {
 	return &Cache{cfg: cfg, ll: list.New(), m: make(map[string]*list.Element)}
 }
-
 func (c *Cache) Reconfigure(cfg config.Config) { c.Update(FromConfig(cfg.Cache)) }
-
 func FromConfig(c config.CacheConfig) Config {
 	return Config{Enabled: c.Enabled, MaxEntries: c.MaxEntries, TTLSeconds: c.TTLSeconds,
 		MaxBytes: c.MaxBytes, SlidingTTL: c.SlidingTTL}
 }
-
-func (c *Cache) Update(cfg Config) { c.mu.Lock(); c.cfg = cfg; c.mu.Unlock() }
-
-func Key(body []byte) string { sum := sha256.Sum256(body); return hex.EncodeToString(sum[:]) }
-
+func (c *Cache) Update(cfg Config)            { c.mu.Lock(); c.cfg = cfg; c.mu.Unlock() }
+func Key(body []byte) string                  { sum := sha256.Sum256(body); return hex.EncodeToString(sum[:]) }
 func (c *Cache) Get(key string) (Entry, bool) { e, ok, _ := c.GetWithReason(key); return e, ok }
-
 func (c *Cache) GetWithReason(key string) (Entry, bool, MissReason) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -98,7 +85,6 @@ func (c *Cache) GetWithReason(key string) (Entry, bool, MissReason) {
 	c.ll.MoveToFront(el)
 	return it.e, true, ""
 }
-
 func (c *Cache) Put(key string, e Entry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -123,11 +109,8 @@ func (c *Cache) Put(key string, e Entry) {
 		c.remove(c.ll.Back())
 	}
 }
-
 func (c *Cache) SizeBytes() int { c.mu.Lock(); defer c.mu.Unlock(); return c.size }
-
-func (c *Cache) Len() int { c.mu.Lock(); defer c.mu.Unlock(); return c.ll.Len() }
-
+func (c *Cache) Len() int       { c.mu.Lock(); defer c.mu.Unlock(); return c.ll.Len() }
 func (c *Cache) remove(el *list.Element) {
 	it := el.Value.(*item)
 	c.ll.Remove(el)
@@ -161,7 +144,6 @@ func (c *Cache) Snapshot() []Record {
 	}
 	return out
 }
-
 func (c *Cache) Restore(recs []Record) (restored, skipped int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -189,7 +171,6 @@ func (c *Cache) Restore(recs []Record) (restored, skipped int) {
 	}
 	return restored, skipped
 }
-
 func SaveFile(c *Cache, path string) error {
 	recs := c.Snapshot()
 	if len(recs) == 0 {
@@ -212,7 +193,6 @@ func SaveFile(c *Cache, path string) error {
 	}
 	return os.Rename(tmp, path)
 }
-
 func LoadFile(c *Cache, path string) (restored, skipped int, err error) {
 	f, err := os.Open(path)
 	if err != nil {

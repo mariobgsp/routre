@@ -14,6 +14,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Performance & size
+
+- **Whole-request hot path rewritten.** The gateway no longer decodes the
+  request document into `map[string]any` and re-marshals it. A zero-allocation
+  JSON span scanner (`internal/jsonx`) extracts the model, stream flag and the
+  tool-result spans; RTK splices only the strings it actually rewrites; the
+  cache key is the SHA-256 of the exact post-RTK bytes. On the 1 MiB
+  tool-heavy benchmark this cut client-observed p50 from ~59 ms to **~7 ms**
+  (p99 ~9 ms) — **~200x** better than the original 1474 ms decode-everything
+  baseline. RTK itself now runs at ~1.8 ms/MiB (was ~40 ms), and the 90% gate
+  still passes at **94.8% aggregate / 93.5% worst payload**.
+- **~55% fewer Go lines.** The tree went from 27,172 to ~11.8k lines by
+  merging pass-through files, unifying `Process`/`Stream` into one pipeline,
+  collapsing the dialect translators, removing dead/test-only APIs, and
+  replacing duplicated unit tests with four grouped binary e2e flows plus a
+  compact proxy suite. `make loc` prints the current count.
+
 ### Added
 
 - **Cache persistence + warm restarts.** `persist.enabled` (default true)

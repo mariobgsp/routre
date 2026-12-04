@@ -67,7 +67,7 @@ cat > "$WORK/cfg/config.json" <<JSON
   "request_log": "$WORK/requests.jsonl",
   "rtk":  { "enabled": true, "min_bytes": 500, "max_bytes": 10485760 },
   "cache": { "enabled": true, "max_entries": 4096, "ttl_seconds": 86400,
-             "prefix_order": true, "max_bytes": 67108864 },
+             "max_bytes": 67108864 },
   "tiers": [
     { "name": "primary", "providers": [
       { "name": "mock-a", "kind": "openai", "base_url": "http://127.0.0.1:$PORT_FAIL",

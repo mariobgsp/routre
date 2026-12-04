@@ -1,24 +1,21 @@
 package cache
 
 import (
+	"github.com/mariobgsp/routre/internal/config"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
-
-	"github.com/mariobgsp/routre/internal/config"
 )
 
 func newTest(t *testing.T, entries int, ttl int64) *Cache {
 	return New(Config{Enabled: true, MaxEntries: entries, TTLSeconds: ttl, MaxBytes: 1 << 20, SlidingTTL: true})
 }
-
 func expire(c *Cache, key string) {
 	c.mu.Lock()
 	c.m[key].Value.(*item).exp = time.Now().Add(-time.Second)
 	c.mu.Unlock()
 }
-
 func TestGetPutAndMissReasons(t *testing.T) {
 	c := newTest(t, 8, 3600)
 	if _, ok, r := c.GetWithReason("k"); ok || r != MissAbsent {
@@ -33,7 +30,6 @@ func TestGetPutAndMissReasons(t *testing.T) {
 		t.Fatalf("expired: ok=%v reason=%q len=%d", ok, r, c.Len())
 	}
 }
-
 func TestLRUAndByteCap(t *testing.T) {
 	c := New(Config{Enabled: true, MaxEntries: 2, TTLSeconds: 3600})
 	for _, k := range []string{"a", "b"} {
@@ -54,7 +50,6 @@ func TestLRUAndByteCap(t *testing.T) {
 		t.Fatalf("byte cap: a=%v size=%d len=%d", ok, bc.SizeBytes(), bc.Len())
 	}
 }
-
 func TestKeyAndConfig(t *testing.T) {
 	if Key([]byte("x")) != Key([]byte("x")) || Key([]byte("x")) == Key([]byte("y")) {
 		t.Fatal("key must be deterministic and distinct")
@@ -64,7 +59,6 @@ func TestKeyAndConfig(t *testing.T) {
 		t.Fatalf("FromConfig = %+v", cfg)
 	}
 }
-
 func TestPersistence(t *testing.T) {
 	src := newTest(t, 10, 3600)
 	src.Put("k1", Entry{Body: []byte("one"), ContentType: "application/json", PromptTokens: 3})
@@ -74,7 +68,6 @@ func TestPersistence(t *testing.T) {
 	if len(snap) != 1 || snap[0].Key != "k1" || snap[0].TTL <= 0 {
 		t.Fatalf("snapshot = %+v", snap)
 	}
-
 	dst := newTest(t, 10, 3600)
 	if restored, skipped := dst.Restore([]Record{
 		{Key: "expired", Body: []byte("x"), TTL: -time.Second},
@@ -90,7 +83,6 @@ func TestPersistence(t *testing.T) {
 	if e, ok := dst.Get("k1"); !ok || string(e.Body) != "one" || e.PromptTokens != 3 {
 		t.Fatalf("k1 = %+v ok=%v", e, ok)
 	}
-
 	path := filepath.Join(t.TempDir(), "cache.gz")
 	fileSrc := newTest(t, 10, 3600)
 	fileSrc.Put("k", Entry{Body: []byte("body"), ContentType: "application/json", PromptTokens: 7, SSE: true})

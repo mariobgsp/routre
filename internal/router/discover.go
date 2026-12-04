@@ -79,7 +79,6 @@ func fetchModels(client *http.Client, p ProviderInfo) ([]string, error) {
 	}
 	return ids, nil
 }
-
 func (r *Router) mergeDiscovered(p *ProviderState, ids []string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()

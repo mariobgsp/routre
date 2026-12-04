@@ -2,10 +2,9 @@ package main
 
 import (
 	"flag"
+	"github.com/mariobgsp/routre/internal/mock"
 	"log"
 	"net/http"
-
-	"github.com/mariobgsp/routre/internal/mock"
 )
 
 func main() {

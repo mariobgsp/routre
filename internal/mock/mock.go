@@ -56,7 +56,6 @@ func (m *Server) set(fn func(*Server)) {
 }
 func (m *Server) SetFail(status int)      { m.set(func(s *Server) { s.FailWith = status }) }
 func (m *Server) SetFailBody(body string) { m.set(func(s *Server) { s.FailBody = body }) }
-func (m *Server) SetResetConn(on bool)    { m.set(func(s *Server) { s.ResetConn = on }) }
 func (m *Server) SetStream(on bool)       { m.set(func(s *Server) { s.Stream = on }) }
 func (m *Server) SetAbortMid(on bool)     { m.set(func(s *Server) { s.AbortMid = on }) }
 func (m *Server) SetAnthropic(on bool)    { m.set(func(s *Server) { s.Anthropic = on }) }
@@ -92,7 +91,7 @@ func (m *Server) handle(w http.ResponseWriter, r *http.Request) {
 	m.LastHeader.Store(r.Header.Clone())
 	m.mu.Lock()
 	fail, failBody, failOnce := m.FailWith, m.FailBody, m.FailOnce
-	reset, abort, stream := m.ResetConn, m.AbortMid, m.Stream
+	abort, stream := m.AbortMid, m.Stream
 	anthropic, gemini, delay := m.Anthropic, m.Gemini, m.Delay
 	models := append([]string(nil), m.models...)
 	m.mu.Unlock()
@@ -114,10 +113,6 @@ func (m *Server) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	if delay > 0 {
 		time.Sleep(delay)
-	}
-	if reset {
-		abortNow()
-		return
 	}
 	if fail != 0 {
 		w.Header().Set("Content-Type", "application/json")

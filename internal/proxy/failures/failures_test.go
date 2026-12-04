@@ -33,7 +33,6 @@ func TestRenderAllFailed(t *testing.T) {
 		t.Fatalf("dedup/order/omission wrong: %s", body)
 	}
 }
-
 func TestRenderKindsAndRetryFloor(t *testing.T) {
 	w := httptest.NewRecorder()
 	Render(w, KindProvidersUnavailable, "claude-3", []Outcome{{Provider: "*", Cooldown: 17 * time.Second}}, 300*time.Millisecond)
@@ -53,7 +52,6 @@ func TestRenderKindsAndRetryFloor(t *testing.T) {
 		t.Fatalf("RenderBody = %q %v %s", h.Get("Content-Type"), h, raw)
 	}
 }
-
 func TestRenderHuman(t *testing.T) {
 	var buf bytes.Buffer
 	RenderHuman(&buf, []Outcome{

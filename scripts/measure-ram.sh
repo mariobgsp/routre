@@ -33,7 +33,7 @@ cat >"$TMPCFG" <<JSON
   "listen": "127.0.0.1:20129",
   "tiers": [],
   "rtk": {"enabled": true, "min_bytes": 500, "max_bytes": 10485760},
-  "cache": {"enabled": true, "max_entries": 512, "ttl_seconds": 3600, "prefix_order": false}
+  "cache": {"enabled": true, "max_entries": 512, "ttl_seconds": 3600}
 }
 JSON
 

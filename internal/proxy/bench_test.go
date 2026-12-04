@@ -3,29 +3,17 @@ package proxy
 import (
 	"bytes"
 	"fmt"
+	"github.com/mariobgsp/routre/internal/mock"
 	"io"
 	"net/http"
 	"os"
 	"sort"
 	"testing"
 	"time"
-
-	"github.com/mariobgsp/routre/internal/mock"
 )
 
-// latencyAssertEnv turns the p99 print into an assertion on a deliberate
-// run. CI prints and passes (benchmarks are inherently noisy).
 const latencyAssertEnv = "ROUTRE_ASSERT_LATENCY"
-
-// latencyBudgetMS is the gateway-added p99 regression guard for a 1 MiB body.
-// The shipping configuration measures p50 ~13 ms on the reference machine; a
-// 25 ms p99 leaves room for a slow/loaded CI box without hiding a regression.
 const latencyBudgetMS = 25.0
-
-// The original document-decode pipeline measured 1473.9 ms p50 on a 1 MiB
-// tool-heavy body. The request path now splices RTK changes instead of
-// decoding/re-marshalling the document, and this benchmark asserts the
-// client-observed p50 is at least 100x better when ROUTRE_ASSERT_LATENCY=1.
 const (
 	baselineP50MS = 1473.9
 	speedupTarget = 100.0
@@ -33,9 +21,6 @@ const (
 
 func BenchmarkGatewayAddedLatency1MB(b *testing.B)  { benchmarkGatewayAddedLatency(b, 1<<20) }
 func BenchmarkGatewayAddedLatency10MB(b *testing.B) { benchmarkGatewayAddedLatency(b, 10<<20) }
-
-// BenchmarkEnvelopePasses breaks the 1 MiB request into pipeline-stage
-// configurations so each later commit has a before/after instrument.
 func BenchmarkEnvelopePasses(b *testing.B) {
 	for _, tc := range []struct {
 		name  string
@@ -52,16 +37,9 @@ func BenchmarkEnvelopePasses(b *testing.B) {
 		})
 	}
 }
-
 func benchmarkGatewayAddedLatency(b *testing.B, size int) {
 	benchmarkGatewayAddedLatencyConfig(b, size, true, true)
 }
-
-// benchmarkGatewayAddedLatencyConfig measures the client-observed duration
-// of one request through a real HTTP server against an instant mock upstream.
-// The mock's service time is ~0.1 ms, so the measurement is gateway-added
-// latency plus loopback. Fixture construction is deliberately OUTSIDE the
-// timed window (it is harness cost, not gateway cost).
 func benchmarkGatewayAddedLatencyConfig(b *testing.B, size int, rtkOn, cacheOn bool) {
 	b.Helper()
 	up, err := mock.New("bench")
@@ -70,16 +48,14 @@ func benchmarkGatewayAddedLatencyConfig(b *testing.B, size int, rtkOn, cacheOn b
 	}
 	b.Cleanup(up.Close)
 	b.Setenv("TEST_KEY_A", "test-key-a")
-	cfg := fmt.Sprintf(`{"listen":"127.0.0.1:0","tiers":[{"name":"t","providers":[{"name":"a","kind":"openai","base_url":"%s/v1","api_key_env":"TEST_KEY_A","models":["m"]}]}],"rtk":{"enabled":%v,"min_bytes":500,"max_bytes":10485760},"cache":{"enabled":%v,"max_entries":4096,"ttl_seconds":3600,"prefix_order":true,"canonical_keys":true}}`,
+	cfg := fmt.Sprintf(`{"listen":"127.0.0.1:0","tiers":[{"name":"t","providers":[{"name":"a","kind":"openai","base_url":"%s/v1","api_key_env":"TEST_KEY_A","models":["m"]}]}],"rtk":{"enabled":%v,"min_bytes":500,"max_bytes":10485760},"cache":{"enabled":%v,"max_entries":4096,"ttl_seconds":3600}}`,
 		up.URL(), rtkOn, cacheOn)
 	st := loadTestStore(b, cfg)
 	base, _, _ := serveGateway(b, st)
-
 	client := &http.Client{Timeout: 2 * time.Minute}
 	url := base + "/v1/chat/completions"
 	durs := make([]time.Duration, 0, b.N)
 	bodySize := 0
-
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		b.StopTimer()
@@ -107,9 +83,6 @@ func benchmarkGatewayAddedLatencyConfig(b *testing.B, size int, rtkOn, cacheOn b
 	b.StopTimer()
 	reportLatency(b, durs, size, bodySize, rtkOn, cacheOn)
 }
-
-// reportLatency prints p50/p95/p99 and asserts only on a deliberate run
-// (ROUTRE_ASSERT_LATENCY=1) and only inside the goal's 1 MiB envelope.
 func reportLatency(b *testing.B, durs []time.Duration, targetSize, bodySize int, rtkOn, cacheOn bool) {
 	b.Helper()
 	if len(durs) == 0 {

@@ -1,12 +1,10 @@
-// Package tests drives the real routre binary end to end: it builds the
-// binary once, writes an isolated config, starts `routre serve`, and talks
-// to it over HTTP and the CLI like a user.
 package tests
 
 import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/mariobgsp/routre/internal/mock"
 	"io"
 	"net"
 	"net/http"
@@ -17,8 +15,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/mariobgsp/routre/internal/mock"
 )
 
 var (
@@ -27,7 +23,6 @@ var (
 	binErr  error
 )
 
-// binary builds ./ into a temp dir once per test run.
 func binary(t testing.TB) string {
 	t.Helper()
 	binOnce.Do(func() {
@@ -49,7 +44,6 @@ func binary(t testing.TB) string {
 	return binPath
 }
 
-// syncBuffer is a concurrency-safe child-process log sink.
 type syncBuffer struct {
 	mu sync.Mutex
 	bytes.Buffer
@@ -60,24 +54,20 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 	defer b.mu.Unlock()
 	return b.Buffer.Write(p)
 }
-
 func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.Buffer.String()
 }
 
-// Gateway is a running `routre serve` child plus its mock upstreams.
 type Gateway struct {
 	Base  string
 	Mocks map[string]*mock.Server
-
-	cfg string
-	env []string
-	cmd *exec.Cmd
-	log *syncBuffer
+	cfg   string
+	env   []string
+	cmd   *exec.Cmd
+	log   *syncBuffer
 }
-
 type opts struct {
 	providers []string
 	kind      string
@@ -85,7 +75,6 @@ type opts struct {
 	auth      bool
 }
 
-// start boots a gateway with one mock provider per name, in failover order.
 func start(t testing.TB, o opts) *Gateway {
 	t.Helper()
 	if o.kind == "" {
@@ -97,7 +86,6 @@ func start(t testing.TB, o opts) *Gateway {
 	dir := t.TempDir()
 	g := &Gateway{Mocks: map[string]*mock.Server{}, cfg: filepath.Join(dir, "config.json")}
 	g.env = append(os.Environ(), "ROUTRE_CLI_DATA_DIR="+dir)
-
 	provs := make([]map[string]any, 0, len(o.providers))
 	for _, name := range o.providers {
 		m, err := mock.New(name)
@@ -119,7 +107,6 @@ func start(t testing.TB, o opts) *Gateway {
 			"api_key_env": key, "models": o.models,
 		})
 	}
-
 	root := map[string]any{
 		"listen":          "127.0.0.1:0",
 		"forward_unknown": true,
@@ -134,7 +121,6 @@ func start(t testing.TB, o opts) *Gateway {
 	if err := os.WriteFile(g.cfg, []byte(mustJSON(root)), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
-
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("free port: %v", err)
@@ -150,7 +136,6 @@ func start(t testing.TB, o opts) *Gateway {
 	}
 	g.cmd = cmd
 	t.Cleanup(g.stop)
-
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		resp, err := http.Get(g.Base + "/healthz")
@@ -166,7 +151,6 @@ func start(t testing.TB, o opts) *Gateway {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
-
 func (g *Gateway) stop() {
 	if g.cmd != nil && g.cmd.Process != nil {
 		_ = g.cmd.Process.Kill()
@@ -176,8 +160,6 @@ func (g *Gateway) stop() {
 		m.Close()
 	}
 }
-
-// do issues one HTTP request. A "Host" key in hdrs overrides the Host header.
 func (g *Gateway) do(t testing.TB, method, path string, body any, hdrs map[string]string) (int, []byte, http.Header) {
 	t.Helper()
 	var r io.Reader
@@ -213,18 +195,14 @@ func (g *Gateway) do(t testing.TB, method, path string, body any, hdrs map[strin
 	}
 	return resp.StatusCode, data, resp.Header
 }
-
 func (g *Gateway) get(t testing.TB, path string, hdrs map[string]string) (int, []byte, http.Header) {
 	t.Helper()
 	return g.do(t, http.MethodGet, path, nil, hdrs)
 }
-
 func (g *Gateway) post(t testing.TB, path string, body any, hdrs map[string]string) (int, []byte, http.Header) {
 	t.Helper()
 	return g.do(t, http.MethodPost, path, body, hdrs)
 }
-
-// run executes a CLI subcommand against this gateway's config and env.
 func (g *Gateway) run(t testing.TB, args ...string) (string, error) {
 	t.Helper()
 	full := append([]string{args[0], "-config", g.cfg}, args[1:]...)
@@ -233,7 +211,6 @@ func (g *Gateway) run(t testing.TB, args ...string) (string, error) {
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
-
 func mustJSON(v any) string {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -241,7 +218,6 @@ func mustJSON(v any) string {
 	}
 	return string(b)
 }
-
 func decode(t testing.TB, data []byte) map[string]any {
 	t.Helper()
 	var m map[string]any
@@ -250,7 +226,6 @@ func decode(t testing.TB, data []byte) map[string]any {
 	}
 	return m
 }
-
 func chat(stream bool, content string) map[string]any {
 	b := map[string]any{
 		"model":    "m",
@@ -261,7 +236,6 @@ func chat(stream bool, content string) map[string]any {
 	}
 	return b
 }
-
 func want(t testing.TB, code, want int, body []byte) {
 	t.Helper()
 	if code != want {

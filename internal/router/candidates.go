@@ -20,7 +20,6 @@ func normalizeModelAlias(model string) string {
 	}
 	return model
 }
-
 func stripProviderPrefix(provider, model string) string {
 	if provider == "" || model == provider+"/" || !strings.HasPrefix(model, provider+"/") {
 		return ""
@@ -45,7 +44,6 @@ func matchModel(models []string, provider, model string) (name, free string) {
 	}
 	return name, free
 }
-
 func (r *Router) Candidates(model string) []Candidate {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -90,7 +88,6 @@ func (r *Router) Candidates(model string) []Candidate {
 	}
 	return out
 }
-
 func (r *Router) CandidatesWithFallbacks(model string, fallbacks []string) []Candidate {
 	out := r.Candidates(model)
 	seen := map[string]bool{}
@@ -110,7 +107,6 @@ func (r *Router) CandidatesWithFallbacks(model string, fallbacks []string) []Can
 	}
 	return out
 }
-
 func (r *Router) MinCooldownForModel(model string, forwardUnknown bool) (time.Duration, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -130,7 +126,6 @@ func (r *Router) MinCooldownForModel(model string, forwardUnknown bool) (time.Du
 	}
 	return best, found
 }
-
 func (c Candidate) Payload(processed []byte, requested string) []byte {
 	if c.Upstream == requested && c.Provider.Provider.MaxTokens == 0 {
 		return processed

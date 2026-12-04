@@ -4,11 +4,10 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"github.com/mariobgsp/routre/internal/config"
 	"log"
 	"os"
 	"strings"
-
-	"github.com/mariobgsp/routre/internal/config"
 )
 
 func cmdSetup(cfgPath string, detect bool, logger *log.Logger) error {
@@ -37,7 +36,6 @@ func cmdSetup(cfgPath string, detect bool, logger *log.Logger) error {
 	}
 	fmt.Println("routre setup — interactive configuration")
 	fmt.Print("(API keys are written to routre.env, never into the config)\n\n")
-
 	cfg := config.Default()
 	cfg.Listen = ask("listen address", cfg.Listen)
 	for yes("add a provider?", false) {
@@ -89,7 +87,6 @@ func cmdSetup(cfgPath string, detect bool, logger *log.Logger) error {
 	}
 	return nil
 }
-
 func suggestEnvName(providerName string) string {
 	name := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
@@ -102,7 +99,6 @@ func suggestEnvName(providerName string) string {
 	}
 	return name + "_API_KEY"
 }
-
 func marshalConfig(cfg config.Config) ([]byte, error) { return json.MarshalIndent(cfg, "", "  ") }
 
 var envLines []string
@@ -117,7 +113,6 @@ func appendEnvLine(key, value string) {
 	}
 	envLines = append(envLines, line)
 }
-
 func flushEnvFile(path string) error {
 	if len(envLines) == 0 {
 		_ = os.Remove(path)

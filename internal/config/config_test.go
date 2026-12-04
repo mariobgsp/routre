@@ -20,7 +20,6 @@ const validJSON = `{"listen":"127.0.0.1:1","tiers":[{"name":"t","providers":[{"n
 type recorder struct{ c Config }
 
 func (r *recorder) Reconfigure(c Config) { r.c = c }
-
 func TestStoreLifecycle(t *testing.T) {
 	s := NewStore(filepath.Join(t.TempDir(), "missing.json"))
 	if err := s.Load(); err != nil || s.Get().Listen != "127.0.0.1:20128" {
@@ -47,7 +46,6 @@ func TestStoreLifecycle(t *testing.T) {
 		t.Fatalf("rollback: err=%v listen=%q", err, s.Get().Listen)
 	}
 }
-
 func TestValidation(t *testing.T) {
 	bad := []string{
 		`{"listen":"","tiers":[]}`,
@@ -62,7 +60,6 @@ func TestValidation(t *testing.T) {
 		}
 	}
 }
-
 func TestMergeModelIDs(t *testing.T) {
 	merged, added := MergeModelIDs([]string{"m"}, []string{"m2", "m1"})
 	if !slices.Equal(merged, []string{"m", "m1", "m2"}) || !slices.Equal(added, []string{"m1", "m2"}) {
@@ -73,7 +70,6 @@ func TestMergeModelIDs(t *testing.T) {
 		t.Fatalf("order: %v %v", merged, added)
 	}
 }
-
 func TestEnvFilePrecedence(t *testing.T) {
 	p := testFile(t, "# comment\nA=\"quoted\"\nexport B=plain\nWIN=file\n")
 	t.Setenv("WIN", "shell")
@@ -89,7 +85,6 @@ func TestEnvFilePrecedence(t *testing.T) {
 		t.Fatal("malformed line must error")
 	}
 }
-
 func TestEnvFileWriter(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "sub", "routre.env")
 	for _, kv := range [][2]string{{"A", "1"}, {"B", "2"}, {"A", "3"}} {

@@ -210,8 +210,9 @@ The single place these numbers live. Each row states how to reproduce it.
 | --- | --- | --- | --- |
 | RTK tool-token reduction | **94.8%** aggregate, **93.5%** worst payload (at the shipped `routre` level; `level: standard` measures ≈ 91%) | `make bench` | ≥ 90% (bench-gated) |
 | Idle RSS | **12.6 MiB** | `./scripts/measure-ram.sh` | ≤ 100 MiB |
-| Binary size | **10.9 MiB** | `CGO_ENABLED=0` build with `-s -w` | small |
-| Gateway-added latency (1 MiB body) | **~12 ms p50 / ~15 ms p99** — **~120x** faster than the original 1474 ms decode path | `make latency` | small |
+| Binary size | **~10.5 MiB** | `CGO_ENABLED=0` build with `-s -w` | small |
+| Gateway-added latency (1 MiB body) | **~7 ms p50 / ~9 ms p99** — **200x** faster than the original 1474 ms decode path | `make latency` | small |
+| Go source size | **~11.8k lines** (55% smaller than the 27.2k-line baseline) | `make loc` | — |
 | Model catalog | **509 models** | count the `models` arrays in [`config.all.json`](config.all.json) | — |
 
 > Bench and footprint figures are toolchain- and machine-dependent. The above

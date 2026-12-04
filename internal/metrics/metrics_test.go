@@ -13,7 +13,6 @@ func prom(m *Metrics) string {
 	m.WriteProm(&b)
 	return b.String()
 }
-
 func TestPrometheus(t *testing.T) {
 	m := New()
 	m.Request("codex", "p", "m", "ok")
@@ -47,7 +46,6 @@ func TestPrometheus(t *testing.T) {
 		t.Fatalf("idle output:\n%s", out)
 	}
 }
-
 func TestModelLabelCap(t *testing.T) {
 	m := New()
 	m.SetReservedModels([]string{"real-model"})
@@ -65,7 +63,6 @@ func TestModelLabelCap(t *testing.T) {
 		t.Fatalf("cap: other=%v real=%v labels=%d", models["_other"], models["real-model"], len(models))
 	}
 }
-
 func TestCountersPersistence(t *testing.T) {
 	m := New()
 	m.CacheHit()

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/mariobgsp/routre/internal/config"
 	"io"
 	"log"
 	"net"
@@ -13,8 +14,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/mariobgsp/routre/internal/config"
 )
 
 const (
@@ -25,7 +24,6 @@ const (
 )
 
 var launchdPlistNames = []string{"dev.routercli.daemon.plist", "dev.routrecli.daemon.plist"}
-
 var (
 	runCommand = func(cmd *exec.Cmd) (string, error) {
 		out, err := cmd.CombinedOutput()
@@ -79,7 +77,6 @@ func cmdStop(cfgPath string, autostart bool, logger *log.Logger) error {
 func cmdRestart(cfgPath string, logger *log.Logger) error {
 	return cmdManage("restart", cfgPath, false, logger)
 }
-
 func cmdManage(action, cfgPath string, autostart bool, logger *log.Logger) error {
 	handled, err := manage(runtime.GOOS, action, autostart, logger)
 	if err != nil || handled {
@@ -99,7 +96,6 @@ func cmdManage(action, cfgPath string, autostart bool, logger *log.Logger) error
 	}
 	return restartBySpawn(runtime.GOOS, cfgPath, logger)
 }
-
 func manage(goos, action string, autostart bool, logger *log.Logger) (bool, error) {
 	past := map[string]string{"start": "started", "stop": "stopped", "restart": "restarted"}[action]
 	if action == "restart" {
@@ -143,7 +139,6 @@ func manage(goos, action string, autostart bool, logger *log.Logger) (bool, erro
 			logger.Printf("auto-start %s (%s)", word, systemdUnit)
 		}
 		return true, nil
-
 	case "launchd":
 		plist := findLaunchdPlist()
 		if plist == "" {
@@ -185,7 +180,6 @@ func manage(goos, action string, autostart bool, logger *log.Logger) (bool, erro
 	}
 	return false, nil
 }
-
 func startBySpawn(goos, cfgPath string, logger *log.Logger) error {
 	port := listenPort(cfgPath)
 	pid, err := pidOnPort(goos, port)
@@ -198,14 +192,12 @@ func startBySpawn(goos, cfgPath string, logger *log.Logger) error {
 	}
 	return spawnWait(goos, cfgPath, logger, "start")
 }
-
 func restartBySpawn(goos, cfgPath string, logger *log.Logger) error {
 	if err := stopByPort(goos, cfgPath, logger); err != nil {
 		return err
 	}
 	return spawnWait(goos, cfgPath, logger, "restart")
 }
-
 func spawnWait(goos, cfgPath string, logger *log.Logger, what string) error {
 	if err := spawnDaemon(cfgPath, logger); err != nil {
 		return err
@@ -218,7 +210,6 @@ func spawnWait(goos, cfgPath string, logger *log.Logger, what string) error {
 	logger.Printf("gateway up (pid %d on :%d)", pid, port)
 	return nil
 }
-
 func stopByPort(goos, cfgPath string, logger *log.Logger) error {
 	port := listenPort(cfgPath)
 	pid, err := pidOnPort(goos, port)
@@ -239,7 +230,6 @@ func stopByPort(goos, cfgPath string, logger *log.Logger) error {
 	logger.Printf("gateway stopped (port :%d released)", port)
 	return nil
 }
-
 func waitPort(goos string, port int, up bool) (int, error) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -262,18 +252,14 @@ func waitPort(goos string, port int, up bool) (int, error) {
 		time.Sleep(250 * time.Millisecond)
 	}
 }
-
-func daemonLogPath() string { return filepath.Join(dataDir(), "daemon.log") }
-
+func daemonLogPath() string     { return filepath.Join(dataDir(), "daemon.log") }
 func haveExec(name string) bool { p, err := lookPath(name); return err == nil && p != "" }
-
 func systemctlCmd(scope string, args ...string) *exec.Cmd {
 	if scope == "user" {
 		return exec.Command("systemctl", append([]string{"--user"}, args...)...)
 	}
 	return exec.Command("systemctl", args...)
 }
-
 func systemdScope(active bool) string {
 	verb := "list-unit-files"
 	if active {
@@ -290,10 +276,8 @@ func systemdScope(active bool) string {
 	}
 	return ""
 }
-
 func systemdKnownScope() string  { return systemdScope(false) }
 func activeSystemdScope() string { return systemdScope(true) }
-
 func detectManager(goos string) string {
 	switch goos {
 	case "linux":
@@ -307,9 +291,7 @@ func detectManager(goos string) string {
 	}
 	return ""
 }
-
 func launchdLoaded() bool { return runQuiet(exec.Command("launchctl", "list", launchdLabel)) == nil }
-
 func findLaunchdPlist() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -323,7 +305,6 @@ func findLaunchdPlist() string {
 	}
 	return ""
 }
-
 func pidOnPort(goos string, port int) (int, error) {
 	var cmd *exec.Cmd
 	if haveExec("lsof") {
@@ -345,7 +326,6 @@ func pidOnPort(goos string, port int) (int, error) {
 	}
 	return pid, nil
 }
-
 func listenPort(cfgPath string) int {
 	st := config.NewStore(cfgPath)
 	if err := st.Load(); err != nil {

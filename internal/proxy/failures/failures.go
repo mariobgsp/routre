@@ -61,7 +61,6 @@ func Render(w http.ResponseWriter, kind Kind, model string, outcomes []Outcome, 
 	w.WriteHeader(http.StatusServiceUnavailable)
 	_, _ = w.Write(body)
 }
-
 func RenderBody(kind Kind, model string, outcomes []Outcome, retryAfter time.Duration) ([]byte, http.Header) {
 	b := buildBody(kind, model, outcomes)
 	out, err := json.Marshal(b)
@@ -76,7 +75,6 @@ func RenderBody(kind Kind, model string, outcomes []Outcome, retryAfter time.Dur
 	}
 	return out, h
 }
-
 func RenderHuman(w io.Writer, outcomes []Outcome) {
 	if len(outcomes) > 0 && allClass(outcomes, "overloaded") {
 		free := slices.ContainsFunc(outcomes, func(o Outcome) bool {
@@ -129,7 +127,6 @@ func buildBody(kind Kind, model string, outcomes []Outcome) body {
 func allClass(outcomes []Outcome, class string) bool {
 	return !slices.ContainsFunc(outcomes, func(o Outcome) bool { return o.Class != class })
 }
-
 func dedup(outcomes []Outcome) []wireEntry {
 	out := make([]wireEntry, 0, len(outcomes))
 	idx := make(map[string]int, len(outcomes))
