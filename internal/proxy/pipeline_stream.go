@@ -90,7 +90,7 @@ func (p *Pipeline) Stream(ctx context.Context, req Request, w http.ResponseWrite
 	header := req.Header
 	api, env, requested, processed := p.prepare(body, path)
 	clientFmt := api
-	debugf("stream request %q client=%q api=%v", modelFromBody(body), client, api)
+	debugf("stream request %q client=%q api=%v", requested, client, api)
 	// Streaming replay cache: byte-identical SSE captures stay
 	// self-consistent (tool ids, finish_reason, [DONE]) by construction.
 	if cacheableRequest(clientFmt, processed) {
@@ -252,7 +252,7 @@ func (p *Pipeline) streamEval(ctx context.Context, cand router.Candidate, _ int,
 		if prompt == 0 {
 			prompt = tokenize.CountCapped(string(processed))
 		}
-		p.usage.RecordFull(client, modelFromBody(body), prompt, susage.completion, int64(env.rtkSaved), 0, susage.cacheRead, susage.cacheCreation, pricesOf(p.cfg.Get(), cand.Provider.Provider.Name), 0)
+		p.usage.RecordFull(client, requested, prompt, susage.completion, int64(env.rtkSaved), 0, susage.cacheRead, susage.cacheCreation, pricesOf(p.cfg.Get(), cand.Provider.Provider.Name), 0)
 		p.metrics.CacheRead(cand.Provider.Provider.Name, susage.cacheRead)
 		p.metrics.CacheCreation(cand.Provider.Provider.Name, susage.cacheCreation)
 		p.metrics.Request(client, cand.Provider.Provider.Name, requested, "ok")

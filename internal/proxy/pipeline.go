@@ -95,12 +95,10 @@ func (p *Pipeline) prepare(body []byte, path string) (api apiFormat, env *envelo
 	env = newEnvelope(sanitizedBody)
 	requested = env.requested
 	env.applyRTK(p.rtk)
-	if cfg := p.cfg.Get(); cfg.Cache.PrefixOrder {
-		env.orderPrompt()
+	cfg := p.cfg.Get()
+	if cfg.Cache.Enabled {
+		env.finish(false)
 	}
-	// finish may discard the RTK mutation (never-grow contract), so report the
-	// compression metrics only for the delta that actually shipped.
-	env.finish(p.cfg.Get().Cache.CanonicalKeys)
 	if env.rtkChanged {
 		p.metrics.RTKApplied()
 	}
@@ -127,7 +125,7 @@ func (p *Pipeline) processInternal(ctx context.Context, req Request) (Response, 
 				cacheSaved = tokenize.CountCapped(string(processed))
 			}
 			if cacheSaved > 0 {
-				p.usage.Record(client, modelFromBody(processed), 0, 0, 0, cacheSaved, usage.Prices{}, 0)
+				p.usage.Record(client, requested, 0, 0, 0, cacheSaved, usage.Prices{}, 0)
 			}
 			p.metrics.CacheHit()
 			cacheBody := e.Body

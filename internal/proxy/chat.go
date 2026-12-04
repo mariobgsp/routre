@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -70,7 +69,7 @@ func (h *Handlers) route(w http.ResponseWriter, r *http.Request, _ apiFormat) {
 		reqlog.Write(entry)
 	}()
 
-	body, err := readBody(r.Body, maxRequestBody)
+	body, err := readBodyN(r.Body, maxRequestBody, r.ContentLength)
 	if err != nil {
 		entry = reqlog.Entry{Client: client, Status: http.StatusRequestEntityTooLarge, Class: "error"}
 		h.Metrics.Request(client, "", "", "error")
@@ -182,24 +181,10 @@ func streamOutcomeEntry(client, model string, err error) reqlog.Entry {
 	return reqlog.Entry{Client: client, Model: model, Status: http.StatusServiceUnavailable, Class: "all_failed", Stream: true}
 }
 
-// cacheKey strips the "stream" flag so stream:true/false share cache entries.
-// The re-marshal is escape-free for the same reason the canonical form is: a
-// JS client never escapes < > &, so escaping here would change the key of a
-// body the client sent literally.
-func cacheKey(processed []byte) string {
-	if bytes.Contains(processed, []byte(`"stream"`)) {
-		var m map[string]json.RawMessage
-		if err := json.Unmarshal(processed, &m); err == nil {
-			if _, ok := m["stream"]; ok {
-				delete(m, "stream")
-				if b := marshalNoEscape(m); b != nil {
-					return cache.Key(b)
-				}
-			}
-		}
-	}
-	return cache.Key(processed)
-}
+// cacheKey hashes the processed body. Keyboard-level canonicalisation was
+// dropped with the document path: the key is the exact bytes the upstream
+// sees, which is both faster and collision-safe.
+func cacheKey(processed []byte) string { return cache.Key(processed) }
 
 // cacheEntry wraps a response for the cache with provider-accurate usage.
 func cacheEntry(body []byte, ct string, prompt, completion int64) cache.Entry {

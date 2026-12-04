@@ -129,7 +129,35 @@ func (s *Server) Shutdown(timeout time.Duration) error {
 }
 
 // readBody reads r with an upper bound, rejecting oversized payloads.
-func readBody(r io.Reader, limit int64) ([]byte, error) {
+func readBody(r io.Reader, limit int64) ([]byte, error) { return readBodyN(r, limit, 0) }
+
+// readBodyN is readBody with a capacity hint, avoiding the repeated grow and
+// copy io.ReadAll pays for a multi-MiB body.
+func readBodyN(r io.Reader, limit, hint int64) ([]byte, error) {
+	if hint > 0 && hint <= limit {
+		data := make([]byte, hint)
+		n := 0
+		for n < len(data) {
+			m, err := r.Read(data[n:])
+			n += m
+			if err != nil {
+				if err == io.EOF {
+					return data[:n], nil
+				}
+				return nil, err
+			}
+		}
+		// There may be more than the declared length: fall through to the
+		// bounded reader so an oversized body is still rejected.
+		rest, err := io.ReadAll(io.LimitReader(r, limit+1-int64(n)))
+		if err != nil {
+			return nil, err
+		}
+		if int64(n+len(rest)) > limit {
+			return nil, errors.New("request body too large")
+		}
+		return append(data, rest...), nil
+	}
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return nil, err

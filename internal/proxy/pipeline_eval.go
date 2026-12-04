@@ -171,11 +171,11 @@ func (p *Pipeline) tryEval(ctx context.Context, cand router.Candidate, req Reque
 		sendBody := respBody
 		if kind == "gemini" && clientFmt != fmtResponses {
 			if clientFmt == fmtAnthropic {
-				if ab, aerr := dialect.GeminiToAnthropic(respBody, modelFromBody(body)); aerr == nil {
+				if ab, aerr := dialect.GeminiToAnthropic(respBody, requested); aerr == nil {
 					respBody = ab
 					sendBody = ab
 				}
-			} else if gb, gerr := dialect.GeminiToOpenAI(respBody, modelFromBody(body)); gerr == nil {
+			} else if gb, gerr := dialect.GeminiToOpenAI(respBody, requested); gerr == nil {
 				respBody = gb
 				sendBody = gb
 			}
@@ -193,7 +193,7 @@ func (p *Pipeline) tryEval(ctx context.Context, cand router.Candidate, req Reque
 		}
 		extractor := NewExtractor()
 		prompt, completion, reportedCost, cacheRead, cacheCreation := extractor.ExtractNonStreaming(respBody, body)
-		p.usage.RecordFull(client, modelFromBody(body), prompt, completion, int64(env.rtkSaved), 0, cacheRead, cacheCreation, pricesOf(p.cfg.Get(), cand.Provider.Provider.Name), reportedCost)
+		p.usage.RecordFull(client, requested, prompt, completion, int64(env.rtkSaved), 0, cacheRead, cacheCreation, pricesOf(p.cfg.Get(), cand.Provider.Provider.Name), reportedCost)
 		// ponytail: cache the post-translation body for non-native, raw responses for native
 		cacheBody := respBody
 		if clientFmt == fmtResponses && !isNativeResponses(cand.Provider.Provider.BaseURL) {

@@ -6,6 +6,7 @@
 package tokenize
 
 import (
+	"strings"
 	"sync/atomic"
 	"unicode/utf8"
 )
@@ -24,7 +25,21 @@ func CountCapped(text string) int64 {
 	if len(text) <= ExactLimit {
 		return int64(Count(text, KindOpenAI))
 	}
-	return int64(Estimate(text))
+	return int64(EstimateFast(text))
+}
+
+// EstimateFast is Estimate's O(bytes) approximation for large bodies: ASCII
+// bytes/4 plus half the newlines, with no per-rune decode. It is close to
+// Estimate (exact for ASCII) and its job is observability, not billing.
+func EstimateFast(text string) int {
+	if text == "" {
+		return 0
+	}
+	n := len(text)/4 + strings.Count(text, "\n")/2
+	if n < 1 {
+		n = 1
+	}
+	return n
 }
 
 // ClampCount returns an exact BPE count for text at or below ExactLimit and a

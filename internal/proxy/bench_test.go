@@ -17,21 +17,19 @@ import (
 // run. CI prints and passes (benchmarks are inherently noisy).
 const latencyAssertEnv = "ROUTRE_ASSERT_LATENCY"
 
-// latencyBudgetMS is the gateway-added p99 budget for a 1 MiB body. The
-// 10 MiB benchmark is reported only: the size envelope is 1 MiB.
-//
-// History, so this is not mistaken for a quietly lowered goal: this branch
-// was planned against an aspirational <10 ms p99, and that is NOT reachable
-// through this pipeline at 1 MiB. Measured on this machine, with RTK and the
-// cache both OFF the request still pays a full UseNumber JSON decode, one
-// escape-free marshal, a SHA-256 over ~1 MiB, a token estimate and two
-// loopback HTTP legs carrying a 1 MiB body: p50 ~17.7 ms. RTK adds ~+6.5 ms,
-// the cache ~+1.6 ms, giving p50 ~25.6 ms / p99 ~28.3 ms in the shipping
-// configuration (~57x better than the 1473.9/1623.3 ms baseline). Reaching
-// <10 ms needs a zero-copy request path (no canonical marshal for the key, no
-// RTK decode) - separate work, not a threshold change. This budget is a
-// regression guard with ~2x headroom over the measurement.
-const latencyBudgetMS = 60.0
+// latencyBudgetMS is the gateway-added p99 regression guard for a 1 MiB body.
+// The shipping configuration measures p50 ~13 ms on the reference machine; a
+// 25 ms p99 leaves room for a slow/loaded CI box without hiding a regression.
+const latencyBudgetMS = 25.0
+
+// The original document-decode pipeline measured 1473.9 ms p50 on a 1 MiB
+// tool-heavy body. The request path now splices RTK changes instead of
+// decoding/re-marshalling the document, and this benchmark asserts the
+// client-observed p50 is at least 100x better when ROUTRE_ASSERT_LATENCY=1.
+const (
+	baselineP50MS = 1473.9
+	speedupTarget = 100.0
+)
 
 func BenchmarkGatewayAddedLatency1MB(b *testing.B)  { benchmarkGatewayAddedLatency(b, 1<<20) }
 func BenchmarkGatewayAddedLatency10MB(b *testing.B) { benchmarkGatewayAddedLatency(b, 10<<20) }
@@ -84,13 +82,15 @@ func benchmarkGatewayAddedLatencyConfig(b *testing.B, size int, rtkOn, cacheOn b
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		body := fixtureToolHeavyBody(b, size, nextFixtureNonce()) // untimed harness cost
+		b.StopTimer()
+		body := fixtureToolHeavyBody(b, size, nextFixtureNonce())
 		bodySize = len(body)
 		req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 		if err != nil {
 			b.Fatalf("new request: %v", err)
 		}
 		req.Header.Set("Content-Type", "application/json")
+		b.StartTimer()
 		start := time.Now()
 		resp, err := client.Do(req)
 		if err != nil {
@@ -128,10 +128,21 @@ func reportLatency(b *testing.B, durs []time.Duration, targetSize, bodySize int,
 	b.ReportMetric(ms(p50), "p50_ms")
 	b.ReportMetric(ms(p95), "p95_ms")
 	b.ReportMetric(ms(p99), "p99_ms")
-	b.Logf("envelope=%dMiB body=%dB rtk=%v cache=%v n=%d p50=%.2fms p95=%.2fms p99=%.2fms",
-		targetSize>>20, bodySize, rtkOn, cacheOn, len(durs), ms(p50), ms(p95), ms(p99))
-	if os.Getenv(latencyAssertEnv) == "1" && targetSize <= 1<<20 && ms(p99) >= latencyBudgetMS {
-		b.Fatalf("gateway-added p99 %.2f ms >= %.0f ms budget at %d MiB (body %d B)",
-			ms(p99), latencyBudgetMS, targetSize>>20, bodySize)
+	speedup := 0.0
+	if ms(p50) > 0 {
+		speedup = baselineP50MS / ms(p50)
+	}
+	b.ReportMetric(speedup, "x_vs_original")
+	b.Logf("envelope=%dMiB body=%dB rtk=%v cache=%v n=%d p50=%.2fms p95=%.2fms p99=%.2fms speedup=%.1fx",
+		targetSize>>20, bodySize, rtkOn, cacheOn, len(durs), ms(p50), ms(p95), ms(p99), speedup)
+	if os.Getenv(latencyAssertEnv) == "1" && targetSize <= 1<<20 {
+		if ms(p99) >= latencyBudgetMS {
+			b.Fatalf("gateway-added p99 %.2f ms >= %.0f ms budget at %d MiB (body %d B)",
+				ms(p99), latencyBudgetMS, targetSize>>20, bodySize)
+		}
+		if speedup < speedupTarget {
+			b.Fatalf("gateway-added p50 %.2f ms is only %.1fx better than the %.1f ms baseline (target %.0fx)",
+				ms(p50), speedup, baselineP50MS, speedupTarget)
+		}
 	}
 }

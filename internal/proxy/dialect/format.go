@@ -2,8 +2,9 @@ package dialect
 
 import (
 	"bytes"
-	"encoding/json"
 	"strings"
+
+	"github.com/mariobgsp/routre/internal/jsonx"
 )
 
 type Format int
@@ -46,15 +47,7 @@ func DetectFormat(path string, body []byte) Format {
 	return FormatOpenAI
 }
 
-func IsStreaming(body []byte) bool {
-	var probe struct {
-		Stream bool `json:"stream"`
-	}
-	if err := json.Unmarshal(body, &probe); err != nil {
-		return false
-	}
-	return probe.Stream
-}
+func IsStreaming(body []byte) bool { return jsonx.Stream(body) }
 
 func KindToFormat(kind string) Format {
 	if f, ok := map[string]Format{

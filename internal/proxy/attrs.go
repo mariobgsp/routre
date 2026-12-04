@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/mariobgsp/routre/internal/config"
+	"github.com/mariobgsp/routre/internal/jsonx"
 	"github.com/mariobgsp/routre/internal/tokenize"
 	"github.com/mariobgsp/routre/internal/usage"
 )
@@ -36,15 +37,7 @@ func clientName(r *http.Request) string {
 }
 
 // modelFromBody extracts the requested model from a request body.
-func modelFromBody(body []byte) string {
-	var doc struct {
-		Model string `json:"model"`
-	}
-	if err := json.Unmarshal(body, &doc); err != nil || doc.Model == "" {
-		return ""
-	}
-	return doc.Model
-}
+func modelFromBody(body []byte) string { return jsonx.Model(body) }
 
 // usageFromBody parses provider-reported token usage and cost out of a
 // non-streaming upstream response. Falls back to length-based estimates

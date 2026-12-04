@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -104,7 +105,7 @@ func (r *RTK) Enabled() bool {
 // whether compression happened. Never returns an error for malformed input;
 // malformed input is returned unchanged with changed=false.
 func (r *RTK) Apply(in []byte) (out []byte, changed bool) {
-	out, changed, _ = r.applyWithDelta(in)
+	out, changed, _, _ = r.ApplyBody(in)
 	return out, changed
 }
 
@@ -415,51 +416,12 @@ func headTailBytes(text string, headBytes, tailBytes int) string {
 
 // routrePass is the routre-level post-filter: drop blank lines, dedup
 // runs of >=2 identical lines, then cap at head+tail lines.
-func routrePass(text string) string {
-	lines := splitLines(text)
-	kept := lines[:0]
-	for _, l := range lines {
-		if l != "" {
-			kept = append(kept, l)
-		}
-	}
-	return truncateAt(dedupConsecutive(joinLines(kept), 2), 40, 15)
-}
-
-// filterByAutodetect scores the first 1KiB of text against known command
-// shapes and applies the best-matching filter; falls back to smart-truncate.
-func filterByAutodetect(text string) string {
-	peek := text
-	if len(peek) > 1024 {
-		peek = peek[:1024]
-	}
-	best, bestScore := "", 0
-	for _, f := range filters {
-		if s := f.score(peek); s > bestScore {
-			best, bestScore = f.name, s
-		}
-	}
-	if bestScore < 1 {
-		return smartTruncate(text)
-	}
-	for _, f := range filters {
-		if f.name == best {
-			return f.compress(text)
-		}
-	}
-	return smartTruncate(text)
-}
+func routrePass(text string) string { return dedupTruncateOpt(text, 2, 40, 15, true) }
 
 // ---------------------------------------------------------------------------
 // Filters. Each filter is a pure function on raw text. The general contract:
 // the output must be strictly smaller than the input for it to be used
 // (enforced in compressText), and must preserve the head of the content.
-
-type filter struct {
-	name     string
-	score    func(peek string) int // heuristic evidence, higher = better match
-	compress func(text string) string
-}
 
 // dedupConsecutive collapses runs of >=3 identical lines into one line plus a
 // marker. Used by several filters.
@@ -498,144 +460,391 @@ func truncateAt(text string, head, tail int) string {
 	return joinLines(out)
 }
 
-// smartTruncate is the default fallback: keep the first 120 lines and the
-// last 60 lines of content longer than 250 lines.
-func smartTruncate(text string) string {
-	return truncateAt(text, 120, 60)
+func smartTruncate(text string) string { return truncateAt(text, 120, 60) }
+
+// span is one retained output line: either a slice of text or a synthetic
+// marker.
+type span struct {
+	s, e   int
+	marker string
 }
 
-var (
-	reGrepLine      = mustCompile(`:\d+:`)            // grep -n / rg -n output
-	reReadNumbered  = mustCompile(`^\s*\d+\s*[|:]\s`) // read numbered
-	reSearchList    = mustCompile(`^\s*\d+[.)]\s`)    // search result lists
-	reGitLog        = mustCompile(`(?m)^commit [0-9a-f]{7,40}`)
-	reGitLogOneline = mustCompile(`(?m)^[0-9a-f]{7,40}\s`) // git log --oneline
-	reGitStatus     = mustCompile(`(?m)^(M{1,2}|A{1,2}|D|R|C|\?\?|U|T|X) `)
-	reGitDiffHeader = mustCompile(`^diff --git `)
-	reFindPath      = mustCompile(`(?m)^(\./|/)?[^\s/]+(/[^\s/]+)*$`)
-	reLsLine        = mustCompile(`(?m)^\S+\s+\d+\s+\S+\s+\S+\s+\d+\s+`) // ls -l
-	reTreeBranch    = mustCompile(`(?m)^[│ ]*[├└]── `)
-	reBuildError    = mustCompile(`(?m)^(error|warning|fatal|undefined reference|FAIL|ok)\s`)
-)
+// spanBuf keeps the first head lines and a ring of the last tail lines while
+// scanning, so dedup+truncate is one pass over the input instead of split,
+// join, split again.
+type spanBuf struct {
+	head, tail int
+	first      []span
+	ring       []span
+	total      int
+}
+
+func newSpanBuf(head, tail int) *spanBuf {
+	if head < 0 {
+		head = 0
+	}
+	if tail < 0 {
+		tail = 0
+	}
+	return &spanBuf{head: head, tail: tail, first: make([]span, 0, head), ring: make([]span, tail)}
+}
+
+func (b *spanBuf) emit(s, e int, marker string) {
+	if b.total < b.head {
+		b.first = append(b.first, span{s: s, e: e, marker: marker})
+	} else if b.tail > 0 {
+		b.ring[(b.total-b.head)%b.tail] = span{s: s, e: e, marker: marker}
+	}
+	b.total++
+}
+
+func (b *spanBuf) render(text string, truncated bool) string {
+	var sb strings.Builder
+	write := func(sp span) {
+		if sp.marker != "" {
+			sb.WriteString(sp.marker)
+		} else {
+			sb.WriteString(text[sp.s:sp.e])
+		}
+	}
+	first := b.first
+	if len(first) > b.total {
+		first = first[:b.total]
+	}
+	writeAll := func(spans []span, n int) {
+		for i := 0; i < n; i++ {
+			if i > 0 || sb.Len() > 0 {
+				sb.WriteByte('\n')
+			}
+			write(spans[i])
+		}
+	}
+	writeAll(first, len(first))
+	rest := b.total - len(first)
+	if !truncated {
+		writeAll(b.ring, rest)
+		return sb.String()
+	}
+	if b.tail > 0 {
+		if sb.Len() > 0 {
+			sb.WriteByte('\n')
+		}
+		fmt.Fprintf(&sb, "… [%d lines omitted]", rest-b.tail)
+		start := (b.total - b.head - b.tail) % b.tail
+		for k := 0; k < b.tail; k++ {
+			sb.WriteByte('\n')
+			write(b.ring[(start+k)%b.tail])
+		}
+	}
+	return sb.String()
+}
+
+// dedupTruncate is dedupConsecutive + truncateAt in one line pass.
+func dedupTruncate(text string, minRun, head, tail int) string {
+	return dedupTruncateOpt(text, minRun, head, tail, false)
+}
+
+// dedupTruncateOpt collapses runs of identical lines (optionally after
+// dropping blank lines) and keeps head+tail lines, in one pass.
+func dedupTruncateOpt(text string, minRun, head, tail int, skipEmpty bool) string {
+	b := newSpanBuf(head, tail)
+	i := 0
+	prevS, prevE, run := 0, 0, 0
+	flush := func() {
+		if run == 0 {
+			return
+		}
+		b.emit(prevS, prevE, "")
+		if run >= minRun {
+			b.emit(0, 0, "… ["+strconv.Itoa(run-1)+" repeated lines]")
+		}
+		run = 0
+	}
+	for {
+		end := strings.IndexByte(text[i:], '\n')
+		next := len(text) + 1
+		if end < 0 {
+			end = len(text)
+		} else {
+			end += i
+			next = end + 1
+		}
+		if skipEmpty && end == i {
+			if next > len(text) {
+				break
+			}
+			i = next
+			continue
+		}
+		if run > 0 && text[i:end] == text[prevS:prevE] {
+			run++
+		} else {
+			flush()
+			prevS, prevE, run = i, end, 1
+		}
+		if next > len(text) {
+			break
+		}
+		i = next
+	}
+	flush()
+	return b.render(text, b.total > head+tail)
+}
+
+type filter struct {
+	name     string
+	compress func(text string) string
+}
+
+// filterByAutodetect scores the first 1KiB of text against the known command
+// shapes and applies the best-matching filter; falls back to smart-truncate.
+// Scoring is one pass of byte checks: the old eleven regex scans cost ~23 ms
+// per MiB of tool output, which was the largest request-path tax after JSON.
+func filterByAutodetect(text string) string {
+	peek := text
+	if len(peek) > 1024 {
+		peek = peek[:1024]
+	}
+	scores := scoreFilters(peek)
+	best, bestScore := -1, 0
+	for i, s := range scores {
+		if s > bestScore {
+			best, bestScore = i, s
+		}
+	}
+	if bestScore < 1 || best < 0 {
+		return smartTruncate(text)
+	}
+	return filters[best].compress(text)
+}
 
 var filters = []filter{
-	{
-		name:  "git-diff",
-		score: func(peek string) int { return count(reGitDiffHeader, peek) * 3 },
-		// Cap each diff hunk at 10 changed lines (bench-tuned so every
-		// payload clears the 90% gate while preserving hunk headers and
-		// context); drop the rest of the hunk's content.
-		compress: func(text string) string {
-			lines := splitLines(text)
-			var out []string
-			changed := 0
-			marker := false
-			for _, l := range lines {
-				if reGitDiffHeader.MatchString(l) {
-					changed = 0
-					marker = false
+	{"git-diff", func(text string) string {
+		lines := splitLines(text)
+		var out []string
+		changed := 0
+		marker := false
+		for _, l := range lines {
+			if strings.HasPrefix(l, "diff --git ") {
+				changed = 0
+				marker = false
+			}
+			isContent := l != "" && (l[0] == ' ' || l[0] == '+' || l[0] == '-')
+			if changed >= 10 && isContent {
+				if !marker {
+					out = append(out, "… [diff lines omitted]")
+					marker = true
 				}
-				isContent := l != "" && (l[0] == ' ' || l[0] == '+' || l[0] == '-')
-				if changed >= 10 && isContent {
-					if !marker {
-						out = append(out, "… [diff lines omitted]")
-						marker = true
-					}
-					continue
-				}
-				out = append(out, l)
-				if isContent && (l[0] == '+' || l[0] == '-') {
-					changed++
+				continue
+			}
+			out = append(out, l)
+			if isContent && (l[0] == '+' || l[0] == '-') {
+				changed++
+			}
+		}
+		return truncateAt(joinLines(out), 80, 30)
+	}},
+	{"git-status", func(text string) string { return dedupConsecutive(text, 3) }},
+	{"git-log", func(text string) string { return dedupTruncate(text, 3, 50, 15) }},
+	{"grep", func(text string) string { return dedupTruncate(text, 3, 80, 40) }},
+	{"find", func(text string) string { return dedupConsecutive(text, 3) }},
+	{"ls", func(text string) string { return dedupConsecutive(text, 3) }},
+	{"tree", func(text string) string { return dedupTruncate(text, 3, 80, 40) }},
+	{"read-numbered", func(text string) string { return dedupConsecutive(text, 3) }},
+	{"search-list", func(text string) string { return dedupConsecutive(text, 3) }},
+	{"dedup-log", func(text string) string { return dedupConsecutive(text, 3) }},
+	{"build-output", func(text string) string { return dedupTruncate(text, 3, 50, 25) }},
+}
+
+// scoreFilters computes every filter's evidence in a single line scan.
+// Indexes match the filters slice.
+func scoreFilters(peek string) [11]int {
+	var sc [11]int
+	for start := 0; start < len(peek); {
+		end := strings.IndexByte(peek[start:], '\n')
+		if end < 0 {
+			end = len(peek)
+		} else {
+			end += start
+		}
+		line := peek[start:end]
+		start = end + 1
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "diff --git ") {
+			sc[0] += 3
+		}
+		if isGitStatus(line) {
+			sc[1]++
+		}
+		if strings.HasPrefix(line, "commit ") && hexPrefix(line[7:], 7, 40) {
+			sc[2] += 2
+		} else if hexPrefix(line, 7, 40) && len(line) > 7 && isSpace(line[7]) {
+			sc[2]++
+		}
+		sc[3] += grepScore(line)
+		if isPathLine(line) {
+			sc[4]++
+		}
+		if isLSLine(line) {
+			sc[5]++
+		}
+		if isTreeLine(line) {
+			sc[6] += 2
+		}
+		if isReadNumbered(line) {
+			sc[7]++
+		}
+		if isSearchList(line) {
+			sc[8]++
+		}
+		if isBuildLine(line) {
+			sc[10]++
+		}
+	}
+	sc[9] = repeatedRunScore(peek)
+	return sc
+}
+
+func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+func hexPrefix(s string, min, max int) bool {
+	n := 0
+	for n < len(s) && n < max {
+		c := s[n]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			break
+		}
+		n++
+	}
+	return n >= min
+}
+
+func isGitStatus(l string) bool {
+	if len(l) < 2 || l[1] != ' ' {
+		return false
+	}
+	switch l[0] {
+	case 'M', 'A', 'D', 'R', 'C', 'U', 'T', 'X', '?':
+		return true
+	}
+	return false
+}
+
+// grepScore counts `:digits:` occurrences, the shape of grep -n / rg -n.
+func grepScore(l string) int {
+	n := 0
+	for i := 0; i < len(l); i++ {
+		if l[i] != ':' {
+			continue
+		}
+		j := i + 1
+		for j < len(l) && l[j] >= '0' && l[j] <= '9' {
+			j++
+		}
+		if j > i+1 && j < len(l) && l[j] == ':' {
+			n++
+			i = j
+		}
+	}
+	return n
+}
+
+// isPathLine approximates ^(\./|/)?[^\s/]+(/[^\s/]+)*$: no whitespace, a
+// slash, and every segment non-empty.
+func isPathLine(l string) bool {
+	slash := false
+	seg := false
+	for i := 0; i < len(l); i++ {
+		c := l[i]
+		if isSpace(c) {
+			return false
+		}
+		if c == '/' {
+			if !seg {
+				return false
+			}
+			slash, seg = true, false
+			continue
+		}
+		seg = true
+	}
+	return slash && seg
+}
+
+// isLSLine approximates ^\S+\s+\d+\s+\S+\s+\S+\s+\d+\s+.
+func isLSLine(l string) bool {
+	i := 0
+	for field := 0; field < 5; field++ {
+		for i < len(l) && isSpace(l[i]) {
+			i++
+		}
+		if i >= len(l) {
+			return false
+		}
+		s := i
+		for i < len(l) && !isSpace(l[i]) {
+			i++
+		}
+		digits := field == 1 || field == 4
+		if digits {
+			for j := s; j < i; j++ {
+				if l[j] < '0' || l[j] > '9' {
+					return false
 				}
 			}
-			return truncateAt(joinLines(out), 80, 30)
-		},
-	},
-	{
-		name:  "git-status",
-		score: func(peek string) int { return count(reGitStatus, peek) },
-		compress: func(text string) string {
-			return dedupConsecutive(text, 3)
-		},
-	},
-	{
-		name: "git-log",
-		score: func(peek string) int {
-			s := count(reGitLog, peek) * 2
-			if s == 0 {
-				s = count(reGitLogOneline, peek)
-			}
-			return s
-		},
-		compress: func(text string) string {
-			return truncateAt(dedupConsecutive(text, 3), 50, 15)
-		},
-	},
-	{
-		name:  "grep",
-		score: func(peek string) int { return count(reGrepLine, peek) },
-		compress: func(text string) string {
-			return truncateAt(dedupConsecutive(text, 3), 80, 40)
-		},
-	},
-	{
-		name: "find",
-		score: func(peek string) int {
-			s := count(reFindPath, peek)
-			if s > 0 {
-				return s + 1 // paths alone; prefer over generic
-			}
-			return 0
-		},
-		compress: func(text string) string {
-			return dedupConsecutive(text, 3)
-		},
-	},
-	{
-		name:  "ls",
-		score: func(peek string) int { return count(reLsLine, peek) },
-		compress: func(text string) string {
-			return dedupConsecutive(text, 3)
-		},
-	},
-	{
-		name:  "tree",
-		score: func(peek string) int { return count(reTreeBranch, peek) * 2 },
-		compress: func(text string) string {
-			return truncateAt(dedupConsecutive(text, 3), 80, 40)
-		},
-	},
-	{
-		name:  "read-numbered",
-		score: func(peek string) int { return count(reReadNumbered, peek) },
-		compress: func(text string) string {
-			return dedupConsecutive(text, 3)
-		},
-	},
-	{
-		name:  "search-list",
-		score: func(peek string) int { return count(reSearchList, peek) },
-		compress: func(text string) string {
-			return dedupConsecutive(text, 3)
-		},
-	},
-	{
-		name: "dedup-log",
-		// Only wins when the peek actually shows repeated lines; a constant
-		// score would hijack every non-matching payload (real bug caught by
-		// the bench gate).
-		score: func(peek string) int { return repeatedRunScore(peek) },
-		compress: func(text string) string {
-			return dedupConsecutive(text, 3)
-		},
-	},
-	{
-		name:  "build-output",
-		score: func(peek string) int { return count(reBuildError, peek) },
-		compress: func(text string) string {
-			return truncateAt(dedupConsecutive(text, 3), 50, 25)
-		},
-	},
+		}
+	}
+	return true
+}
+
+func isTreeLine(l string) bool {
+	s := strings.TrimLeft(l, " │")
+	return strings.HasPrefix(s, "├── ") || strings.HasPrefix(s, "└── ")
+}
+
+func isReadNumbered(l string) bool {
+	i := 0
+	for i < len(l) && isSpace(l[i]) {
+		i++
+	}
+	s := i
+	for i < len(l) && l[i] >= '0' && l[i] <= '9' {
+		i++
+	}
+	if i == s {
+		return false
+	}
+	for i < len(l) && (l[i] == ' ' || l[i] == '\t') {
+		i++
+	}
+	return i < len(l) && (l[i] == '|' || l[i] == ':')
+}
+
+func isSearchList(l string) bool {
+	i := 0
+	for i < len(l) && isSpace(l[i]) {
+		i++
+	}
+	s := i
+	for i < len(l) && l[i] >= '0' && l[i] <= '9' {
+		i++
+	}
+	if i == s || i >= len(l) || (l[i] != '.' && l[i] != ')') {
+		return false
+	}
+	i++
+	return i < len(l) && isSpace(l[i])
+}
+
+func isBuildLine(l string) bool {
+	for _, p := range [...]string{"error", "warning", "fatal", "undefined reference", "FAIL", "ok"} {
+		if strings.HasPrefix(l, p) && len(l) > len(p) && isSpace(l[len(p)]) {
+			return true
+		}
+	}
+	return false
 }
 
 // repeatedRunScore returns how many repeated runs of >=3 identical lines
