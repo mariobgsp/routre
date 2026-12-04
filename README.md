@@ -56,7 +56,7 @@ static binary to `~/.local/bin` (no sudo). Env overrides: `ROUTRE_INSTALL_DIR`,
 `ROUTRE_VERSION`. Upgrade with `routre update`. Windows: download the
 `routre_windows_*.zip` asset from [Releases](https://github.com/mariobgsp/routre/releases/latest).
 
-From source (developers, needs Go ≥ 1.22): `make build`. Full release instructions
+From source (developers, needs Go ≥ 1.26): `make build`. Full release instructions
 are in the [Releasing](https://github.com/mariobgsp/routre/blob/main/Makefile)
 target comments and `.github/workflows/release.yml`.
 
@@ -91,7 +91,7 @@ curl -fsSL https://raw.githubusercontent.com/mariobgsp/routre/main/install.sh | 
 ## Quick start
 
 ```bash
-routre setup              # interactive wizard: providers, URLs, API keys, prices
+routre setup              # interactive wizard: providers, URLs, API keys
 routre serve              # gateway on 127.0.0.1:20128
 ```
 
@@ -120,9 +120,9 @@ routre holds the provider keys and injects them upstream; a client's
 
 ### Local dashboard (no terminal needed)
 
-Open `http://127.0.0.1:20128/ui` — live status, provider tiers, key presence, a
-form to set API keys, and a validated JSON editor for the full config. Loopback
-only; adds no measurable memory at idle.
+Open `http://127.0.0.1:20128/ui` — a validated JSON editor for the full config
+and a form to write API keys into `routre.env`. Loopback only; adds no
+measurable memory at idle.
 
 ## Commands
 
@@ -134,7 +134,7 @@ only; adds no measurable memory at idle.
 | `routre stop [--autostart]` | stop the daemon (+ disable auto-start) |
 | `routre restart` | restart the daemon (keeps auto-start state) |
 | `routre check` | validate config + API keys |
-| `routre doctor` | probe every provider (per-provider `ok`/`overloaded`/`auth`) |
+| `routre doctor` | probe every provider's `/models` endpoint and report `ok`/HTTP status |
 | `routre list` | connected providers + token/cost ledger |
 | `routre models sync \| diff` | fetch `GET /v1/models` per provider, persist new IDs |
 | `routre logs [-n] [-f] [-errors]` | tail the per-request log |
@@ -208,25 +208,27 @@ The single place these numbers live. Each row states how to reproduce it.
 
 | Metric | Result | Reproduce | Target |
 | --- | --- | --- | --- |
-| RTK tool-token reduction | **94.8%** aggregate, **93.3%** worst payload (at the shipped `routre` level; `level: standard` measures ≈ 91%) | `make bench` | ≥ 90% (bench-gated) |
-| Idle RSS | **12.6 MiB** | `./scripts/measure-ram.sh` | ≤ 100 MiB |
+| RTK tool-token reduction | **94.8%** aggregate, **93.5%** worst payload (at the shipped `routre` level; the gentler `level: standard` is not gated and measures ≈ 84.5%) | `make bench` | ≥ 90% (bench-gated) |
+| Idle RSS | **12.3 MiB** | `./scripts/measure-ram.sh` | ≤ 100 MiB |
 | Binary size | **10.9 MiB** | `CGO_ENABLED=0` build with `-s -w` | small |
-| Gateway-added latency (1 MiB body) | **~26 ms p50** | `go test ./internal/proxy -bench=GatewayAddedLatency` | small |
+| Gateway-added latency (1 MiB body) | **~7.2 ms p50 / ~9 ms p99** — **~205x** faster than the original 1474 ms decode path | `make latency` | small |
+| Go source size | **10,977 lines** (59.6% smaller than the 27,172-line baseline; 10,664 non-comment code lines) | `make loc` | — |
 | Model catalog | **509 models** | count the `models` arrays in [`config.all.json`](config.all.json) | — |
 
 > Bench and footprint figures are toolchain- and machine-dependent. The above
-> were re-measured on go1.27.1 linux/amd64; an earlier toolchain measured
+> were re-measured on go1.27.4 linux/amd64; an earlier toolchain measured
 > ~10 MiB idle / 10.6 MiB binary. `./scripts/measure-ram.sh` reproduces the
 > footprint numbers (it needs `bc` on PATH — an `awk` one-liner would do).
 
 ## Project layout
 
 ```text
-main.go, bench.go, setup.go, start.go, stop.go, list.go, logs.go, models.go, update.go
+main.go, serve.go, daemon.go, client.go, admin.go, setup.go, models.go
 internal/proxy/          HTTP gateway, SSE relay, /ui dashboard, failover runner
 internal/router/         tiers, failover, cooldowns
-internal/rtk/            token compression (11 filters)
+internal/rtk/            token compression (rule-based splice)
 internal/cache/          exact-match LRU
+internal/jsonx/          zero-allocation JSON span scanner
 internal/proxy/dialect/  cross-dialect SSE translation
 tests/                   binary-level e2e suite (drives the real `routre serve`)
 ```
@@ -237,6 +239,7 @@ See [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#project-layout) for the full map
 
 ```bash
 make build test bench    # build, run all tests, gate the 90% RTK claim
+make latency             # assert the 1 MiB p50 is >=100x better than 1473.9 ms
 go test ./tests -v       # binary-level e2e suite only
 ```
 

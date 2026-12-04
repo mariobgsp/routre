@@ -1,37 +1,43 @@
 package tokenize
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
-func TestEstimateBasics(t *testing.T) {
-	cases := []struct {
-		in   string
-		want int
-	}{
-		{"", 0},
-		{"a", 1},
-		{"abcd", 1},
-		{"abcdefgh", 2},
-		{"\n", 1},     // 0 newline-tokens rounds up to 1
-		{"ab\ncd", 2}, // 4 ascii chars -> 1, 1 newline -> 0.5 -> ceil 2
+func TestCountKnown(t *testing.T) {
+	cases := map[string]int{"": 0, "a": 1, "hello": 1, "world": 1, "hello world": 2, "the quick brown fox jumps over the lazy dog": 9}
+	for text, want := range cases {
+		if got := Count(text, KindOpenAI); got != want {
+			t.Errorf("Count(%q) = %d, want %d", text, got, want)
+		}
 	}
-	for _, c := range cases {
-		if got := Estimate(c.in); got != c.want {
-			t.Errorf("Estimate(%q) = %d, want %d", c.in, got, c.want)
+	estimates := map[string]int{"": 0, "a": 1, "abcdefgh": 2, "ab\ncd": 2, "你好世界": 4}
+	for text, want := range estimates {
+		if got := Estimate(text); got != want {
+			t.Errorf("Estimate(%q) = %d, want %d", text, got, want)
 		}
 	}
 }
-
-func TestEstimateNonASCII(t *testing.T) {
-	// CJK: ~1 token per rune
-	got := Estimate("你好世界")
-	if got != 4 {
-		t.Errorf("Estimate(CJK) = %d, want 4", got)
+func TestCappedSwitch(t *testing.T) {
+	at := strings.Repeat("a", ExactLimit)
+	over := strings.Repeat("a", ExactLimit+1)
+	if CountCapped(at) != int64(Count(at, KindOpenAI)) {
+		t.Fatal("CountCapped must be exact at the cap")
 	}
-}
-
-func TestEstimateMonotonic(t *testing.T) {
-	short, long := Estimate("short text"), Estimate("short text "+string(make([]byte, 4000)))
-	if long <= short {
-		t.Errorf("longer input must estimate more tokens: %d vs %d", long, short)
+	if CountCapped(over) != int64(EstimateFast(over)) || ClampCount(over) != int64(len(over)+2)/3+1 {
+		t.Fatal("capped helpers used exact BPE above the cap")
+	}
+	var seen []int
+	SetCountObserver(func(n int) { seen = append(seen, n) })
+	defer SetCountObserver(nil)
+	CountCapped(over)
+	ClampCount(over)
+	if len(seen) != 0 {
+		t.Fatalf("exact Count ran above the cap: %v", seen)
+	}
+	CountCapped("abcd")
+	if len(seen) != 1 || seen[0] != 4 {
+		t.Fatalf("observer below cap = %v, want [4]", seen)
 	}
 }

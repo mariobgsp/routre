@@ -35,7 +35,7 @@ Client -> HTTP : POST /v1/chat/completions\n/v1/messages /v1/responses  (JSON + 
 HTTP -> Pipe : Request{body, path, header, client}
 Pipe -> Pipe : **1 Format detect** from path + body\nresponses payload sanitized, kept native
 Pipe -> Pipe : **2 RTK Apply** compresses tool text\n(11 filters, fail-open)
-Pipe -> Pipe : **3 Prefix order** (cache.prefix_order)\nsystem messages first, stable prefix
+Pipe -> Pipe : **3 Cache key**\nSHA-256 of post-RTK bytes
 Pipe -> Pipe : finish() - never-grow check\n+ key = v2:sha256(canonical JSON)
 
 note right of Pipe

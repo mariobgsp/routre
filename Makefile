@@ -15,6 +15,12 @@ test:
 bench:
 	$(GO) run . bench -config config.example.json -target 90
 
+latency:
+	ROUTRE_ASSERT_LATENCY=1 $(GO) test ./internal/proxy -run='^$$' -bench=GatewayAddedLatency1MB -benchtime=50x
+
+loc:
+	@find . -name '*.go' -not -path './.git/*' | xargs wc -l | tail -1
+
 fmt:
 	gofmt -l -w .
 
